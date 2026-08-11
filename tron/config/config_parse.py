@@ -799,6 +799,12 @@ class ValidateJob(Validator):
         "use_k8s": valid_bool,
     }
 
+    def build_context(self, in_dict, config_context):
+        local_job_name = in_dict.get("name")
+        job_name = f"{config_context.namespace}.{local_job_name}" if local_job_name else None
+        path = self.path_name(local_job_name)
+        return config_context.build_child_context(path, job_name=job_name)
+
     def cast(self, in_dict, config_context):
         in_dict["namespace"] = config_context.namespace
         return in_dict

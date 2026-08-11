@@ -100,6 +100,29 @@ class TestValidCronScheduler(TestCase):
     def test_impossible_date_rejected(self):
         assert_raises(ConfigError, self.validate, "0 0 30 2 *")
 
+    def test_impossible_hashed_dates_rejected_for_job_name(self):
+        """These job names happen to hash their H fields to February 31."""
+        cases = (
+            ("0 0 H 2 *", "ns.job8"),
+            ("0 0 31 H *", "ns.job0"),
+        )
+        for expression, job_name in cases:
+            config = schedule_parse.ConfigGenericSchedule("cron", expression, None)
+            context = config_utils.ConfigContext(
+                path=f"ns.jobs.Job.{job_name.rsplit('.', 1)[-1]}.schedule",
+                nodes=(),
+                command_context={},
+                namespace="ns",
+                job_name=job_name,
+            )
+
+            assert_raises(
+                ConfigError,
+                schedule_parse.valid_cron_scheduler,
+                config,
+                context,
+            )
+
 
 class TestValidDailyScheduler(TestCase):
     def validate(self, config):
