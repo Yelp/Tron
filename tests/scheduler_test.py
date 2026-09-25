@@ -9,7 +9,6 @@ from croniter.croniter import CroniterBadDateError
 from testifycompat import assert_equal
 from testifycompat import assert_gt
 from testifycompat import assert_gte
-from testifycompat import assert_lt
 from testifycompat import assert_lte
 from testifycompat import run
 from testifycompat import setup
@@ -163,100 +162,154 @@ class GeneralSchedulerLongJobRunTest(GeneralSchedulerTimeTestBase):
             last_run = next_run
 
 
-class GeneralSchedulerDSTTest(testingutils.MockTimeTestCase):
+class SchedulerDSTTestBase:
+    """DST and time zone tests that every scheduler implementation must pass,
+    to ensure equivalent behavior. Subclasses implement make_scheduler().
+    """
 
-    now = datetime.datetime(2011, 11, 6, 1, 10, 0)
-    now_utc = timeutils.current_time(tz=pytz.timezone("UTC"))
-
-    def hours_until_time(self, run_time, sch):
-        tz = sch.time_zone
-        now = timeutils.current_time()
-        now = tz.localize(now) if tz else now
-        seconds = timeutils.delta_total_seconds(run_time - now)
-        return round(max(0, seconds) / 60 / 60, 1)
-
-    def hours_diff_at_datetime(self, sch, *args, **kwargs):
-        """Return the number of hours until the next *two* runs of a job with
-        the given scheduler
-        """
-        self.now = datetime.datetime(*args, **kwargs)
-        next_run = sch.next_run_time(self.now)
-        t1 = self.hours_until_time(next_run, sch)
-        next_run = sch.next_run_time(next_run.replace(tzinfo=None))
-        t2 = self.hours_until_time(next_run, sch)
-        return t1, t2
-
-    def _assert_range(self, x, lower, upper):
-        assert_gt(x, lower)
-        assert_lt(x, upper)
+    def make_scheduler(self, time_zone, hour, minute):
+        """Return a scheduler that runs daily at the given wall-clock time."""
+        raise NotImplementedError()
 
     def test_fall_back(self):
         """This test checks the behavior of the scheduler at the daylight
         savings time 'fall back' point, when the system time zone changes
         from (e.g.) PDT to PST.
         """
-        sch = scheduler.GeneralScheduler(time_zone=pytz.timezone("US/Pacific"))
+        pacific = pytz.timezone("US/Pacific")
+        sch = self.make_scheduler(pacific, 1, 30)
 
         # Exact crossover time:
         # datetime.datetime(2011, 11, 6, 9, 0, 0, tzinfo=pytz.utc)
-        # This test will use times on either side of it.
+        # This test starts before it, while Pacific time is still PDT.
+        start = pacific.localize(datetime.datetime(2011, 11, 6, 0, 50))
 
-        # From the PDT vantage point, the run time is 24.2 hours away:
-        s1a, s1b = self.hours_diff_at_datetime(sch, 2011, 11, 6, 0, 50, 0)
+        # The first 01:30 is in PDT. The scheduler should not run again at the
+        # repeated 01:30 in PST after the clocks fall back.
+        first_run = sch.next_run_time(start)
+        assert_equal(
+            first_run,
+            pacific.localize(datetime.datetime(2011, 11, 6, 1, 30), is_dst=True),
+        )
 
-        # From the PST vantage point, the run time is 22.8 hours away:
-        # (this is measured from the point in absolute time 20 minutes after
-        # the other measurement)
-        s2a, s2b = self.hours_diff_at_datetime(sch, 2011, 11, 6, 1, 10, 0)
-
-        self._assert_range(s1b - s1a, 23.99, 24.11)
-        self._assert_range(s2b - s2a, 23.99, 24.11)
-        self._assert_range(s1a - s2a, 1.39, 1.41)
+        # After the first 01:30, the next run should be 01:30 PST the next day.
+        assert_equal(
+            sch.next_run_time(first_run),
+            pacific.localize(datetime.datetime(2011, 11, 7, 1, 30)),
+        )
 
     def test_correct_time(self):
-        sch = scheduler.GeneralScheduler(time_zone=pytz.timezone("US/Pacific"))
-        next_run_time = sch.next_run_time(self.now)
-        assert_equal(next_run_time.hour, 0)
+        utc = pytz.timezone("UTC")
+        sch = self.make_scheduler(utc, 0, 0)
+        start = utc.localize(datetime.datetime(2012, 1, 15, 22, 45))
+
+        assert_equal(
+            sch.next_run_time(start),
+            utc.localize(datetime.datetime(2012, 1, 16, 0, 0, 0)),
+        )
 
     def test_spring_forward(self):
         """This test checks the behavior of the scheduler at the daylight
         savings time 'spring forward' point, when the system time zone changes
         from (e.g.) PST to PDT.
         """
-        sch = scheduler.GeneralScheduler(time_zone=pytz.timezone("US/Pacific"))
+        pacific = pytz.timezone("US/Pacific")
+        sch = self.make_scheduler(pacific, 2, 30)
 
         # Exact crossover time:
-        # datetime.datetime(2011, 3, 13, 2, 0, 0, tzinfo=pytz.utc)
-        # This test will use times on either side of it.
+        # datetime.datetime(2011, 3, 13, 10, 0, 0, tzinfo=pytz.utc)
+        # This test starts before it, while Pacific time is still PST.
+        start = pacific.localize(datetime.datetime(2011, 3, 13, 1, 50))
 
-        # From the PST vantage point, the run time is 20.2 hours away:
-        s1a, s1b = self.hours_diff_at_datetime(sch, 2011, 3, 13, 2, 50, 0)
+        # 02:30 does not exist on this date, so run at 03:30 instead.
+        first_run = sch.next_run_time(start)
+        assert_equal(
+            first_run,
+            pacific.localize(datetime.datetime(2011, 3, 13, 3, 30)),
+        )
 
-        # From the PDT vantage point, the run time is 20.8 hours away:
-        # (this is measured from the point in absolute time 20 minutes after
-        # the other measurement)
-        s2a, s2b = self.hours_diff_at_datetime(sch, 2011, 3, 13, 3, 10, 0)
-
-        self._assert_range(s1b - s1a, 23.99, 24.11)
-        self._assert_range(s2b - s2a, 23.99, 24.11)
-        self._assert_range(s1a - s2a, -0.61, -0.59)
+        # Once Pacific time is in PDT, the next run returns to 02:30.
+        assert_equal(
+            sch.next_run_time(first_run),
+            pacific.localize(datetime.datetime(2011, 3, 14, 2, 30)),
+        )
 
     def test_handles_tz_specific_jobs_with_tz_specific_start_time(self):
-        sch = scheduler.GeneralScheduler(time_zone=pytz.timezone("UTC"))
-        next_run_time = sch.next_run_time(self.now_utc)
-        assert_equal(next_run_time.hour, 0)
+        utc = pytz.timezone("UTC")
+        sch = self.make_scheduler(utc, 1, 30)
+        start = utc.localize(datetime.datetime(2012, 1, 15, 0, 45))
+
+        assert_equal(
+            sch.next_run_time(start),
+            utc.localize(datetime.datetime(2012, 1, 15, 1, 30)),
+        )
 
     def test_handles_unsetting_the_time_zone(self):
-        sch = scheduler.GeneralScheduler(time_zone=None)
-        next_run_time = sch.next_run_time(self.now_utc)
-        assert_equal(next_run_time.hour, 0)
+        """With no configured time zone, an aware start_time is interpreted
+        against a UTC wall clock (the documented default), not against the
+        start_time's own time zone, and the result is returned in the
+        start_time's time zone.
+
+        (A naive start_time is different: it is a server-local wall time and
+        passes through unchanged, but that case is not exercised here since
+        run times involved in unsetting a time zone are aware.)
+        """
+        eastern = pytz.timezone("US/Eastern")
+        sch = self.make_scheduler(None, 1, 30)
+        start = eastern.localize(datetime.datetime(2012, 1, 15, 3, 45))
+
+        # The start time is 08:45 UTC. The next 01:30 UTC is the following
+        # day, even though that (20:30 on Jan 15 in Eastern time) is earlier
+        # than the start time on the wall clock in Eastern time. The
+        # schedule must not be interpreted as "01:30 Eastern" just because
+        # the start_time happened to be expressed in Eastern: it stays
+        # anchored to UTC, and only the returned representation follows the
+        # start_time.
+        next_run = sch.next_run_time(start)
+        assert_equal(
+            next_run,
+            eastern.localize(datetime.datetime(2012, 1, 15, 20, 30, 0)),
+        )
+        assert_equal(next_run.tzinfo.zone, "US/Eastern")
 
     def test_handles_changing_the_time_zone(self):
-        pacific_now = datetime.datetime.now(pytz.timezone("US/Pacific"))
-        pacific_offset = pacific_now.utcoffset().total_seconds() / 60 / 60
-        sch = scheduler.GeneralScheduler(time_zone=pytz.timezone("US/Pacific"))
-        next_run_time = sch.next_run_time(self.now_utc)
-        assert_equal(next_run_time.hour, -pacific_offset)
+        """With a configured time zone, the schedule is interpreted against
+        that zone's wall clock, regardless of the time zone of the start_time
+        passed to next_run_time, while the result is returned in the
+        start_time's time zone.
+        """
+        utc = pytz.timezone("UTC")
+        pacific = pytz.timezone("US/Pacific")
+        sch = self.make_scheduler(pacific, 1, 30)
+        start = utc.localize(datetime.datetime(2012, 1, 15, 22, 45))
+
+        # The start time is 22:45 UTC, i.e. 14:45 Pacific. The next 01:30
+        # Pacific is the following morning, i.e. 09:30 UTC. The scheduler must
+        # not interpret "01:30" relative to the start_time's (UTC) wall
+        # clock, and must hand back a datetime in the start_time's zone, not
+        # the configured one.
+        next_run = sch.next_run_time(start)
+        assert_equal(
+            next_run,
+            utc.localize(datetime.datetime(2012, 1, 16, 9, 30)),
+        )
+        assert_equal(next_run.tzinfo.zone, "UTC")
+
+
+class GeneralSchedulerDSTTest(SchedulerDSTTestBase, TestCase):
+    def make_scheduler(self, time_zone, hour, minute):
+        return scheduler.GeneralScheduler(
+            timestr="%02d:%02d" % (hour, minute),
+            time_zone=time_zone,
+        )
+
+
+class CronSchedulerDSTTest(SchedulerDSTTestBase, TestCase):
+    def make_scheduler(self, time_zone, hour, minute):
+        return scheduler.CronScheduler(
+            "%d %d * * *" % (minute, hour),
+            time_zone=time_zone,
+        )
 
 
 def parse_groc(config):
