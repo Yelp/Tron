@@ -24,7 +24,7 @@ ConfigGrocScheduler = namedtuple(
 
 ConfigCronScheduler = namedtuple(
     "ConfigCronScheduler",
-    "original minutes hours monthdays months weekdays ordinals jitter",
+    "original minutes hours monthdays months weekdays seconds ordinals jitter",
 )
 
 ConfigDailyScheduler = namedtuple(
@@ -289,10 +289,23 @@ def parse_groc_expression(config, config_context):
 
 def valid_cron_scheduler(config, config_context):
     """Parse a cron schedule."""
+    expression = re.sub(r"\s*,\s*", ",", config.value.strip())
+    job_name = getattr(config_context, "job_name", None)
+    hash_id = job_name if isinstance(job_name, (bytes, str)) else "validation_placeholder"
     try:
-        crontab_kwargs = crontab.parse_crontab(config.value)
+        crontab_kwargs = crontab.parse_crontab(expression, hash_id=hash_id)
         if crontab_kwargs["monthdays"] is not None and crontab_kwargs["weekdays"] is not None:
             raise ValueError("cannot supply both monthdays and weekdays")
+
+        monthdays = crontab_kwargs["monthdays"]
+        months = crontab_kwargs["months"] or list(range(1, 13))
+        if monthdays is not None and not any(
+            day == "LAST" or (isinstance(day, int) and day <= calendar.monthrange(2024, month)[1])
+            for day in monthdays
+            for month in months
+        ):
+            raise ValueError("cron expression will never match a valid date")
+
         return ConfigCronScheduler(
             original=config.value,
             jitter=config.jitter,

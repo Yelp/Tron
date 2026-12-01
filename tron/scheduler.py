@@ -53,7 +53,7 @@ def scheduler_from_config(config, time_zone):
             months=config.months,
             weekdays=config.weekdays,
             ordinals=config.ordinals,
-            seconds=[0],
+            seconds=config.seconds,
             name="cron",
             original=config.original,
             jitter=config.jitter,

@@ -586,6 +586,32 @@ class TestNamedConfig(TestCase):
         )
         assert_equal(test_config, expected)
 
+    def test_hashed_cron_uses_fully_qualified_job_name(self):
+        master_config = dict(
+            nodes=[dict(name="node0", hostname="node0")],
+        )
+        test_config = validate_fragment(
+            "test_namespace",
+            dict(
+                jobs=[
+                    dict(
+                        name="test_job",
+                        node="node0",
+                        schedule="cron H H * * *",
+                        actions=[dict(name="action", command="command")],
+                    ),
+                ],
+            ),
+            master_config=master_config,
+        )
+
+        schedule = test_config.jobs["test_namespace.test_job"].schedule
+        # croniter 6.2.2 expands H H * * * to these values for this job name.
+        # The unqualified name "test_job" would instead produce 43 and 15.
+        assert_equal(schedule.minutes, [17])
+        assert_equal(schedule.hours, [20])
+        assert_equal(schedule.seconds, [0])
+
     def test_invalid_job_node_with_master_context(self):
         master_config = dict(
             nodes=[

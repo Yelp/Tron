@@ -91,12 +91,62 @@ class TestValidCronScheduler(TestCase):
         assert_equal(config.minutes, [5])
         assert_equal(config.months, None)
         assert_equal(config.monthdays, ["LAST"])
+        assert_equal(config.seconds, [0])
+
+    def test_original_expression_is_preserved(self):
+        expression = " 0 0 1, 15 * * "
+        config = self.validate(expression)
+        assert_equal(config.original, expression)
+        assert_equal(config.monthdays, [1, 15])
+
+    def test_hashed_config_uses_job_name(self):
+        config = schedule_parse.ConfigGenericSchedule("cron", "H H * * *", None)
+        context = config_utils.ConfigContext(
+            path="namespace.jobs.Job.job.schedule",
+            nodes=(),
+            command_context={},
+            namespace="namespace",
+            job_name="hello",
+        )
+        parsed = schedule_parse.valid_cron_scheduler(config, context)
+        assert_equal(parsed.minutes, [10])
+        assert_equal(parsed.hours, [11])
 
     def test_invalid_config(self):
         assert_raises(ConfigError, self.validate, "* * *")
 
     def test_monthdays_and_weekdays_rejected(self):
         assert_raises(ConfigError, self.validate, "10 14 15-21 * 5")
+
+    def test_impossible_date_rejected(self):
+        assert_raises(ConfigError, self.validate, "0 0 30 2 *")
+
+    def test_impossible_hashed_dates_rejected_for_job_name(self):
+        cases = (
+            ("0 0 H 2 *", "ns.job8"),
+            ("0 0 31 H *", "ns.job0"),
+        )
+        for expression, job_name in cases:
+            with self.subTest(expression=expression, job_name=job_name):
+                config = schedule_parse.ConfigGenericSchedule("cron", expression, None)
+                context = config_utils.ConfigContext(
+                    path=f"ns.jobs.Job.{job_name.rsplit('.', 1)[-1]}.schedule",
+                    nodes=(),
+                    command_context={},
+                    namespace="ns",
+                    job_name=job_name,
+                )
+                assert_raises(
+                    ConfigError,
+                    schedule_parse.valid_cron_scheduler,
+                    config,
+                    context,
+                )
+
+    def test_leap_day_is_not_impossible(self):
+        config = self.validate("0 0 29 2 *")
+        assert_equal(config.monthdays, [29])
+        assert_equal(config.months, [2])
 
 
 class TestValidDailyScheduler(TestCase):

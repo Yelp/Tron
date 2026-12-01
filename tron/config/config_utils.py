@@ -249,16 +249,23 @@ class ConfigContext:
 
     partial = False
 
-    def __init__(self, path, nodes, command_context, namespace):
+    def __init__(self, path, nodes, command_context, namespace, job_name=None):
         self.path = path
         self.nodes = set(nodes or [])
         self.command_context = command_context or {}
         self.namespace = namespace
+        self.job_name = job_name
 
-    def build_child_context(self, path):
+    def build_child_context(self, path, job_name=None):
         """Construct a new ConfigContext based on this one."""
         path = f"{self.path}.{path}"
-        args = path, self.nodes, self.command_context, self.namespace
+        args = (
+            path,
+            self.nodes,
+            self.command_context,
+            self.namespace,
+            job_name if job_name is not None else self.job_name,
+        )
         return ConfigContext(*args)
 
 
@@ -271,13 +278,18 @@ class PartialConfigContext:
 
     partial = True
 
-    def __init__(self, path, namespace):
+    def __init__(self, path, namespace, job_name=None):
         self.path = path
         self.namespace = namespace
+        self.job_name = job_name
 
-    def build_child_context(self, path):
+    def build_child_context(self, path, job_name=None):
         path = f"{self.path}.{path}"
-        return PartialConfigContext(path, self.namespace)
+        return PartialConfigContext(
+            path,
+            self.namespace,
+            job_name if job_name is not None else self.job_name,
+        )
 
 
 class NullConfigContext:
@@ -285,10 +297,11 @@ class NullConfigContext:
     nodes = set()  # type: ignore
     command_context = {}  # type: ignore
     namespace = MASTER_NAMESPACE
+    job_name = None
     partial = False
 
     @staticmethod
-    def build_child_context(_):
+    def build_child_context(_, job_name=None):
         return NullConfigContext
 
 

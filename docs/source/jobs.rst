@@ -310,6 +310,58 @@ Long form::
         type: "cron"
         value: "30 4 L * *"         # The last day of the month at 4:30am
 
+Predefined schedules
+""""""""""""""""""""
+
+The following predefined schedules are hashed per job, giving each job a
+consistent schedule without concentrating all jobs at the same time. The
+equivalent expressions include a sixth field for seconds, so the final ``H``
+distributes each job's run within the selected minute. Explicit cron
+expressions still use five fields; the sixth field is shown only to describe
+the aliases.
+
+``@hourly``
+    Equivalent to ``H * * * * H``: every hour at a consistent minute and second.
+
+``@daily``
+    Equivalent to ``H H * * * H``: once per day at a consistent time.
+
+``@midnight``
+    Equivalent to ``H H(0-2) * * * H``: once per day before 03:00, at a
+    consistent time.
+
+``@weekly``
+    Equivalent to ``H H * * H H``: once per week on a consistent day of the
+    week and time.
+
+``@monthly``
+    Equivalent to ``H H H * * H``: a consistent day of the month and time.
+
+``@yearly`` / ``@annually``
+    Equivalent to ``H H H H * H``: a consistent month, day of the month, and
+    time.
+
+For example, use ``schedule: "cron @daily"``. Use an explicit expression such
+as ``0 0 * * *`` instead of a predefined schedule to run at exactly midnight.
+
+Hashed expressions
+""""""""""""""""""
+
+Tron supports Jenkins-style ``H`` (hashed) expressions for distributing jobs
+evenly without manual coordination. The hash is seeded by the fully-qualified
+job name and uses a CRC32-based algorithm, so the resolved schedule is
+consistent across restarts.
+
+::
+
+    schedule: "cron H H * * *"        # Daily at a consistent but distributed time
+    schedule: "cron H/15 * * * *"     # Every 15 minutes, offset per job
+    schedule: "cron H H(0-5) * * *"   # Daily between 00:00 and 05:59, hashed per job
+    schedule: "cron H(30-59)/10 * * * *"  # Every 10 minutes from a hashed offset
+
+``H`` must be the entire field, optionally with a range and/or step; hashed
+items cannot be mixed into lists such as ``H,30``.
+
 
 Complex
 ^^^^^^^
