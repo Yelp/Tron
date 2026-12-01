@@ -23,27 +23,45 @@ from tron.utils import timeutils
 
 
 class TestSchedulerFromConfig(TestCase):
+    """A job without its own time_zone gets the server's zone (US/Pacific),
+    as MASTER.yaml sets it and jobs inherit it.
+    """
+
     def test_cron_scheduler(self):
+        pacific = pytz.timezone("US/Pacific")
         line = "cron */5 * * 7,8 *"
         config_context = mock.Mock(path="test")
         config = schedule_parse.valid_schedule(line, config_context)
-        sched = scheduler.scheduler_from_config(config=config, time_zone=None)
+        sched = scheduler.scheduler_from_config(
+            config=config,
+            time_zone=pacific,
+        )
         start_time = datetime.datetime(2012, 3, 14, 15, 9, 26)
         next_time = sched.next_run_time(start_time)
-        assert_equal(next_time, datetime.datetime(2012, 7, 1, 0))
+        assert_equal(
+            next_time,
+            pacific.localize(datetime.datetime(2012, 7, 1, 0)),
+        )
         assert_equal(str(sched), "cron */5 * * 7,8 *")
 
     def test_daily_scheduler(self):
+        pacific = pytz.timezone("US/Pacific")
         config_context = config_utils.NullConfigContext
         line = "daily 17:32 MWF"
         config = schedule_parse.valid_schedule(line, config_context)
-        sched = scheduler.scheduler_from_config(config=config, time_zone=None)
+        sched = scheduler.scheduler_from_config(
+            config=config,
+            time_zone=pacific,
+        )
         assert_equal(sched.time_spec.hours, [17])
         assert_equal(sched.time_spec.minutes, [32])
         start_time = datetime.datetime(2012, 3, 14, 15, 9, 26)
         for day in [14, 16, 19]:
             next_time = sched.next_run_time(start_time)
-            assert_equal(next_time, datetime.datetime(2012, 3, day, 17, 32))
+            assert_equal(
+                next_time,
+                pacific.localize(datetime.datetime(2012, 3, day, 17, 32)),
+            )
             start_time = next_time
 
         assert_equal(str(sched), "daily 17:32 MWF")
@@ -60,14 +78,19 @@ class TestCronSchedulerImpossibleDate(TestCase):
 
 class GeneralSchedulerTestCase(testingutils.MockTimeTestCase):
 
-    now = datetime.datetime.now().replace(hour=15, minute=0)
+    now = datetime.datetime(2012, 3, 14, 15, 0)
 
     def expected_time(self, date):
-        return datetime.datetime.combine(date, datetime.time(14, 30))
+        return pytz.timezone("US/Pacific").localize(
+            datetime.datetime.combine(date, datetime.time(14, 30)),
+        )
 
     @setup
     def build_scheduler(self):
-        self.scheduler = scheduler.GeneralScheduler(timestr="14:30")
+        self.scheduler = scheduler.GeneralScheduler(
+            timestr="14:30",
+            time_zone=pytz.timezone("US/Pacific"),
+        )
         one_day = datetime.timedelta(days=1)
         self.today = self.now.date()
         self.yesterday = self.now - one_day
@@ -102,12 +125,15 @@ class GeneralSchedulerTimeTestBase(testingutils.MockTimeTestCase):
 
     @setup
     def build_scheduler(self):
-        self.scheduler = scheduler.GeneralScheduler(timestr="14:30")
+        self.scheduler = scheduler.GeneralScheduler(
+            timestr="14:30",
+            time_zone=pytz.timezone("US/Pacific"),
+        )
 
 
 class GeneralSchedulerTodayTest(GeneralSchedulerTimeTestBase):
 
-    now = datetime.datetime.now().replace(hour=12, minute=0)
+    now = datetime.datetime(2012, 3, 14, 12, 0)
 
     def test(self):
         # If we schedule a job for later today, it should run today
@@ -115,18 +141,20 @@ class GeneralSchedulerTodayTest(GeneralSchedulerTimeTestBase):
         next_run_date = run_time.date()
 
         assert_equal(next_run_date, self.now.date())
-        earlier_time = datetime.datetime(
-            self.now.year,
-            self.now.month,
-            self.now.day,
-            hour=13,
+        earlier_time = pytz.timezone("US/Pacific").localize(
+            datetime.datetime(
+                self.now.year,
+                self.now.month,
+                self.now.day,
+                hour=13,
+            )
         )
         assert_lte(earlier_time, run_time)
 
 
 class GeneralSchedulerTomorrowTest(GeneralSchedulerTimeTestBase):
 
-    now = datetime.datetime.now().replace(hour=15, minute=0)
+    now = datetime.datetime(2012, 3, 14, 15, 0)
 
     def test(self):
         # If we schedule a job for later today, it should run today
@@ -135,18 +163,20 @@ class GeneralSchedulerTomorrowTest(GeneralSchedulerTimeTestBase):
         tomorrow = self.now.date() + datetime.timedelta(days=1)
 
         assert_equal(next_run_date, tomorrow)
-        earlier_time = datetime.datetime(
-            year=tomorrow.year,
-            month=tomorrow.month,
-            day=tomorrow.day,
-            hour=13,
+        earlier_time = pytz.timezone("US/Pacific").localize(
+            datetime.datetime(
+                year=tomorrow.year,
+                month=tomorrow.month,
+                day=tomorrow.day,
+                hour=13,
+            )
         )
         assert_lte(earlier_time, run_time)
 
 
 class GeneralSchedulerLongJobRunTest(GeneralSchedulerTimeTestBase):
 
-    now = datetime.datetime.now().replace(hour=12, minute=0)
+    now = datetime.datetime(2012, 3, 14, 12, 0)
 
     def test_long_jobs_dont_wedge_scheduler(self):
         # Advance days twice as fast as they are scheduled, demonstrating
@@ -245,14 +275,10 @@ class SchedulerDSTTestBase:
         )
 
     def test_handles_unsetting_the_time_zone(self):
-        """With no configured time zone, an aware start_time is interpreted
-        against a UTC wall clock (the documented default), not against the
-        start_time's own time zone, and the result is returned in the
-        start_time's time zone.
-
-        (A naive start_time is different: it is a server-local wall time and
-        passes through unchanged, but that case is not exercised here since
-        run times involved in unsetting a time zone are aware.)
+        """With no configured time zone, the scheduler defaults to UTC: the
+        schedule is interpreted against a UTC wall clock (the documented
+        default), not against the start_time's own time zone, and the result
+        is returned in UTC.
         """
         eastern = pytz.timezone("US/Eastern")
         sch = self.make_scheduler(None, 1, 30)
@@ -263,20 +289,33 @@ class SchedulerDSTTestBase:
         # than the start time on the wall clock in Eastern time. The
         # schedule must not be interpreted as "01:30 Eastern" just because
         # the start_time happened to be expressed in Eastern: it stays
-        # anchored to UTC, and only the returned representation follows the
-        # start_time.
+        # anchored to UTC.
         next_run = sch.next_run_time(start)
         assert_equal(
             next_run,
-            eastern.localize(datetime.datetime(2012, 1, 15, 20, 30, 0)),
+            pytz.utc.localize(datetime.datetime(2012, 1, 16, 1, 30, 0)),
         )
-        assert_equal(next_run.tzinfo.zone, "US/Eastern")
+        assert_equal(next_run.tzinfo.zone, "UTC")
+
+    def test_defaults_to_utc_when_no_time_zone_is_configured(self):
+        """A scheduler built without a time zone gets UTC, so its run times
+        are timezone-aware and anchored to a UTC wall clock.
+        """
+        sch = self.make_scheduler(None, 1, 30)
+        assert_equal(sch.time_zone, pytz.utc)
+
+        start = pytz.utc.localize(datetime.datetime(2012, 1, 15, 0, 45))
+        assert_equal(
+            sch.next_run_time(start),
+            pytz.utc.localize(datetime.datetime(2012, 1, 15, 1, 30)),
+        )
 
     def test_handles_changing_the_time_zone(self):
         """With a configured time zone, the schedule is interpreted against
         that zone's wall clock, regardless of the time zone of the start_time
-        passed to next_run_time, while the result is returned in the
-        start_time's time zone.
+        passed to next_run_time, and the result is returned in the configured
+        time zone. So a time zone change migrates run times to the new zone
+        once, rather than keeping the old zone's representation forever.
         """
         utc = pytz.timezone("UTC")
         pacific = pytz.timezone("US/Pacific")
@@ -284,16 +323,73 @@ class SchedulerDSTTestBase:
         start = utc.localize(datetime.datetime(2012, 1, 15, 22, 45))
 
         # The start time is 22:45 UTC, i.e. 14:45 Pacific. The next 01:30
-        # Pacific is the following morning, i.e. 09:30 UTC. The scheduler must
-        # not interpret "01:30" relative to the start_time's (UTC) wall
-        # clock, and must hand back a datetime in the start_time's zone, not
-        # the configured one.
+        # Pacific is the following morning, i.e. 09:30 UTC. The scheduler
+        # must not interpret "01:30" relative to the start_time's (UTC)
+        # wall clock, and must hand back a datetime in the configured zone,
+        # not the start_time's.
         next_run = sch.next_run_time(start)
         assert_equal(
             next_run,
-            utc.localize(datetime.datetime(2012, 1, 16, 9, 30)),
+            pacific.localize(datetime.datetime(2012, 1, 16, 1, 30)),
         )
-        assert_equal(next_run.tzinfo.zone, "UTC")
+        assert_equal(next_run.tzinfo.zone, "US/Pacific")
+
+        # Feeding the new-zone run time back in, the result stays in the
+        # configured zone: the old-zone representation does not persist
+        # beyond the first run scheduled after the change.
+        second_run = sch.next_run_time(next_run)
+        assert_equal(
+            second_run,
+            pacific.localize(datetime.datetime(2012, 1, 17, 1, 30)),
+        )
+        assert_equal(second_run.tzinfo.zone, "US/Pacific")
+
+    def test_legacy_naive_run_time_interpreted_in_server_time_zone(self):
+        """Before time zones were set in MASTER config, run times were
+        stored as naive server-local wall times. When such a run time is
+        restored from DynamoDB state and fed back in as start_time, it is
+        interpreted in self.time_zone (inherited from MASTER), and the
+        result is timezone-aware in that zone, so the job migrates off the
+        naive loop for good.
+        """
+        pacific = pytz.timezone("US/Pacific")
+        sch = self.make_scheduler(pacific, 1, 30)
+
+        # A naive run_time from legacy state: a server-local wall time.
+        start = datetime.datetime(2012, 1, 15, 2, 50)
+
+        next_run = sch.next_run_time(start)
+        assert_equal(
+            next_run,
+            pacific.localize(datetime.datetime(2012, 1, 16, 1, 30)),
+        )
+        assert_equal(next_run.tzinfo.zone, "US/Pacific")
+
+        # Feeding the now-aware run time back in keeps it in the server zone.
+        second_run = sch.next_run_time(next_run)
+        assert_equal(
+            second_run,
+            pacific.localize(datetime.datetime(2012, 1, 17, 1, 30)),
+        )
+        assert_equal(second_run.tzinfo.zone, "US/Pacific")
+
+    def test_first_run_time_is_seeded_in_server_time_zone(self):
+        """A job with no runs (newly created, or re-enabled) seeds start_time
+        with the current time, so its run times are timezone-aware in the
+        inherited server time zone from the very first run.
+        """
+        pacific = pytz.timezone("US/Pacific")
+        sch = self.make_scheduler(pacific, 1, 30)
+        now = pacific.localize(datetime.datetime(2012, 1, 15, 2, 50))
+
+        with mock.patch.object(timeutils, "current_time", lambda tz=None: now):
+            next_run = sch.next_run_time(None)
+
+        assert_equal(
+            next_run,
+            pacific.localize(datetime.datetime(2012, 1, 16, 1, 30)),
+        )
+        assert_equal(next_run.tzinfo.zone, "US/Pacific")
 
 
 class GeneralSchedulerDSTTest(SchedulerDSTTestBase, TestCase):
@@ -318,12 +414,18 @@ def parse_groc(config):
 
 
 def scheduler_from_config(config):
-    return scheduler.scheduler_from_config(parse_groc(config), None)
+    return scheduler.scheduler_from_config(
+        parse_groc(config),
+        pytz.timezone("US/Pacific"),
+    )
 
 
 class ComplexParserTest(testingutils.MockTimeTestCase):
 
     now = datetime.datetime(2011, 6, 1)
+    # June 1 is well away from DST transitions, so wall-clock arithmetic
+    # in the results is stable.
+    pacific = pytz.timezone("US/Pacific")
 
     def test_parse_all(self):
         config_string = "1st,2nd,3rd,4th monday,Tue of march,apr,September at 00:00"
@@ -377,7 +479,7 @@ class ComplexParserTest(testingutils.MockTimeTestCase):
         sch = scheduler_from_config("every day")
         next_run_date = sch.next_run_time(None)
 
-        assert_gte(next_run_date, self.now)
+        assert_gte(next_run_date, pytz.timezone("US/Pacific").localize(self.now))
         assert_equal(next_run_date.month, 6)
         assert_equal(next_run_date.day, 2)
         assert_equal(next_run_date.hour, 0)
@@ -386,7 +488,7 @@ class ComplexParserTest(testingutils.MockTimeTestCase):
         sch = scheduler_from_config("every day at 02:00")
         next_run_date = sch.next_run_time(None)
 
-        assert_gte(next_run_date, self.now)
+        assert_gte(next_run_date, pytz.timezone("US/Pacific").localize(self.now))
         assert_equal(next_run_date.year, self.now.year)
         assert_equal(next_run_date.month, 6)
         assert_equal(next_run_date.day, 1)
@@ -397,7 +499,7 @@ class ComplexParserTest(testingutils.MockTimeTestCase):
         sch = scheduler_from_config("every monday at 01:00")
         next_run_date = sch.next_run_time(None)
 
-        assert_gte(next_run_date, self.now)
+        assert_gte(next_run_date, pytz.timezone("US/Pacific").localize(self.now))
         assert_equal(
             calendar.weekday(
                 next_run_date.year,
@@ -411,7 +513,7 @@ class ComplexParserTest(testingutils.MockTimeTestCase):
         sch = scheduler_from_config("every monday of January at 00:01")
         next_run_date = sch.next_run_time(None)
 
-        assert_gte(next_run_date, self.now)
+        assert_gte(next_run_date, pytz.timezone("US/Pacific").localize(self.now))
         assert_equal(next_run_date.year, self.now.year + 1)
         assert_equal(next_run_date.month, 1)
         assert_equal(next_run_date.hour, 0)
@@ -429,7 +531,7 @@ class ComplexParserTest(testingutils.MockTimeTestCase):
         sch = scheduler_from_config("1st day")
         next_run_date = sch.next_run_time(None)
 
-        assert_gt(next_run_date, self.now)
+        assert_gt(next_run_date, pytz.timezone("US/Pacific").localize(self.now))
         assert_equal(next_run_date.month, 7)
 
 

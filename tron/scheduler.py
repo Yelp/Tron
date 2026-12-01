@@ -22,6 +22,7 @@ import datetime
 import logging
 import random
 
+import pytz
 from croniter import croniter
 
 from tron.config import schedule_parse
@@ -87,7 +88,7 @@ class CronScheduler:
 
     def __init__(self, cron_expression, time_zone=None, jitter=None, hash_id=None):
         self.cron_expression = cron_expression
-        self.time_zone = time_zone
+        self.time_zone = time_zone or pytz.utc
         self.jitter = jitter
         self.hash_id = hash_id
 
@@ -100,72 +101,46 @@ class CronScheduler:
         If the job has never had a run (or this is the first run after reenabling), then start_time will be None.
         If start_time is None, then we fill in the current time.
 
+        self.time_zone is always set (it defaults to UTC if no time zone is specified in config). The schedule is
+        interpreted against self.time_zone's wall clock, and the result is returned in self.time_zone.
+
         Corner cases:
 
-        1. Both self.time_zone and start_time.tzinfo are None:
-            This _shouldn't_ happen, as all of our servers have time_zone set in MASTER config, and jobs inherit from
-            MASTER if they don't have their own time_zone set.
-            In this case, we do no TZ conversions at all (trontimespec.to_timezone does nothing), and return a TZ-naive
-            datetime object.
-            The rest of Tron (JobRun, etc) seems to interpret this in the server's time zone (America/Los_Angeles).
+        1. start_time.tzinfo is None
+            This would only happen for a run_time restored from legacy DynamoDB state created before any time zone
+            was configured.
+            In this case, we interpret the naive value in self.time_zone.
 
-        2. self.time_zone is None but start_time.tzinfo is set:
-            Again this _shouldn't_ happen, as all of our servers have time_zone set in MASTER config, and jobs inherit
-            from MASTER if they don't have their own time_zone set.
-            In this case, trontimespec.to_timezone() converts start_time to UTC and then removes its tzinfo.
-            This is odd and might cause bugs?
-
-        3. start_time.tzinfo is None
-            This would only happen if self.time_zone was None when the last JobRun was started.
-            It probably _shouldn't_ happen these days, since all our servers have had time_zone set since Nov 2024 and
-            all jobs probably would've run since then.
-            In this case, we convert start_time to self.time_zone.
-
-        4. self.time_zone != start_time.tzinfo but neither is None
-            At the moment, this happens to any job where the job was first created (or most recently enabled) with a
-            different time_zone than its current configuration.
-            In this case, we:
-             - first convert start_time to self.time_zone
-             - perform the calculation in self.time_zone
-             - convert back to the original start_time.tzinfo.
-            This is odd, and results in run_time for each JobRun staying in the original TZ of the job, rather than
-            changing to the new time_zone.
+        2. self.time_zone != start_time.tzinfo
+            This happens exactly once, when a job's time_zone is changed in config: the start_time (in the old zone)
+            is converted to self.time_zone, and every subsequent run_time is in the new zone.
         """
         if not start_time:
             start_time = timeutils.current_time(tz=self.time_zone)
 
-        caller_tzinfo = start_time.tzinfo
-
         # Before we pass start_time to croniter, we want to make sure that it has the following properties:
         #
-        # 1. It is converted to the time zone specified in self.time_zone (or the server's local TZ or UTC; see docstring).
-        # 2. It is a naive time zone (i.e. tzinfo=None).
+        # 1. It is in self.time_zone (a naive start_time is interpreted in self.time_zone; an aware one is
+        #    converted).
+        # 2. It is a naive datetime (i.e. tzinfo=None).
         #    This is to make sure that we handle DST shifts correctly.
         #    Essentially, we want to behave as if every day has 24 hours, regardless of if DST is starting or ending
         #    today. (The day when DST begins has 23 hours, and the day when DST ends has 25 hours.)
 
-        if self.time_zone:
-            if caller_tzinfo is None or caller_tzinfo.utcoffset(start_time) is None:
-                start_time = trontimespec.naive_as_timezone(start_time, self.time_zone)
-            else:
-                start_time = start_time.astimezone(self.time_zone)
-            # Compute in naive local time so croniter doesn't see both
-            # occurrences of an ambiguous wall-clock hour during fall-back.
-            start_time = trontimespec.to_timezone(start_time, self.time_zone).replace(tzinfo=None)
+        if start_time.tzinfo is None or start_time.tzinfo.utcoffset(start_time) is None:
+            start_time = trontimespec.naive_as_timezone(start_time, self.time_zone)
         else:
-            # Match GeneralScheduler.next_run_time / TimeSpecification.get_match's behavior when self.time_zone is None.
-            start_time = trontimespec.to_timezone(start_time, None)
+            start_time = start_time.astimezone(self.time_zone)
+        # Compute in naive local time so croniter doesn't see both
+        # occurrences of an ambiguous wall-clock hour during fall-back.
+        start_time = trontimespec.to_timezone(start_time, self.time_zone).replace(tzinfo=None)
 
         it = croniter(self.cron_expression, start_time, hash_id=self.hash_id)
         result = it.get_next(datetime.datetime)
 
-        if self.time_zone:
-            # Re-localize with Tron's DST policy (pick first occurrence for
-            # ambiguous times, skip non-existent times on spring-forward).
-            result = trontimespec.naive_as_timezone(result, self.time_zone)
-
-        output_tzinfo = caller_tzinfo or self.time_zone
-        result = trontimespec.to_timezone(result, output_tzinfo)
+        # Re-localize with Tron's DST policy (pick first occurrence for
+        # ambiguous times, skip non-existent times on spring-forward).
+        result = trontimespec.naive_as_timezone(result, self.time_zone)
 
         return result + get_jitter(self.jitter)
 
@@ -221,11 +196,10 @@ class GeneralScheduler:
                       1..12
         weekdays    - the days of the week that this should run, as a set of
                       integers, 0=Sunday, 6=Saturday
-        timezone    - the optional timezone as a string for this specification.
-                      Defaults to UTC - valid entries are things like
-                      Australia/Victoria or PST8PDT.
+        time_zone   - the pytz time zone for this schedule.
+                      Defaults to UTC if not specified.
         """
-        self.time_zone = time_zone
+        self.time_zone = time_zone or pytz.utc
         self.jitter = jitter
         self.name = name or "daily"
         self.original = original or ""
@@ -238,24 +212,23 @@ class GeneralScheduler:
             hours=hours,
             minutes=minutes,
             seconds=seconds,
-            timezone=time_zone.zone if time_zone else None,
+            timezone=self.time_zone.zone,
         )
 
     def next_run_time(self, start_time):
         """Find the next time to run."""
         if not start_time:
             start_time = timeutils.current_time(tz=self.time_zone)
-        elif self.time_zone:
-            if (
-                start_time.tzinfo is None
-                or start_time.tzinfo.utcoffset(
-                    start_time,
-                )
-                is None
-            ):
-                # tz-naive start times need to be localized first to the requested
-                # time zone.
-                start_time = trontimespec.naive_as_timezone(start_time, self.time_zone)
+        if (
+            start_time.tzinfo is None
+            or start_time.tzinfo.utcoffset(
+                start_time,
+            )
+            is None
+        ):
+            # tz-naive start times need to be localized first to the requested
+            # time zone.
+            start_time = trontimespec.naive_as_timezone(start_time, self.time_zone)
 
         return self.time_spec.get_match(start_time) + get_jitter(self.jitter)
 
