@@ -1,3 +1,11 @@
+tron (3.13.8) jammy; urgency=medium
+
+  * 3.13.8 tagged with 'make release'
+    Commit: Merge pull request #1137 from Yelp/u/asolorio/TRON-2712-
+    tronctl-saml-helper-dep-bump  Bump saml-helper to 3.2.0
+
+ -- Jen Patague <jfong@yelp.com>  Mon, 30 Nov 2026 17:18:05 -0800
+
 tron (3.13.7) jammy; urgency=medium
 
   * 3.13.7 tagged with 'make release'

@@ -1,5 +1,5 @@
 # Edit this release and run "make release"
-RELEASE=3.13.7
+RELEASE=3.13.8
 
 SHELL=/bin/bash
 
