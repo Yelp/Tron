@@ -225,7 +225,7 @@ class ActionRunAttempt(Persistable):
                 "end_time": datetime.datetime.fromisoformat(json_data["end_time"]) if json_data["end_time"] else None,
                 "rendered_command": json_data["rendered_command"],
                 "exit_status": json_data["exit_status"],
-                "mesos_task_id": json_data["mesos_task_id"],
+                "mesos_task_id": json_data.get("mesos_task_id"),
                 "kubernetes_task_id": json_data["kubernetes_task_id"],
             }
         except Exception:
@@ -423,6 +423,9 @@ class ActionRun(Observable, Persistable):
 
         self.action_command = None
         self.in_delay = None  # type: Optional[DelayedCall]
+        # Not persisted: set when the JobRun's max_runtime timer kills this run
+        # so the resulting exit is reported as EXIT_MAX_RUNTIME_EXCEEDED
+        self.killed_for_max_runtime = False
 
     @property
     def state(self) -> str:
@@ -577,6 +580,8 @@ class ActionRun(Observable, Persistable):
 
         new_attempt = self.create_attempt(original_command=original_command)
         self.start_time = new_attempt.start_time
+        self.end_time = None
+        self.exit_status = None
         self.transition_and_notify("start")
 
         if not self.command_config.command:
@@ -609,6 +614,7 @@ class ActionRun(Observable, Persistable):
             start_time=current_time,
             rendered_command=rendered_command,
         )
+        self.killed_for_max_runtime = False
         self.attempts.append(new_attempt)
         return new_attempt
 
@@ -709,6 +715,12 @@ class ActionRun(Observable, Persistable):
                 f"{self} got exit code {exit_status} but already in terminal " f'state "{self.state}", not retrying',
             )
             return None
+        if self.killed_for_max_runtime:
+            log.info(
+                f"{self} was killed for exceeding max_runtime, recording exit code {exit_status} "
+                f"as {exitcode.EXIT_MAX_RUNTIME_EXCEEDED}"
+            )
+            exit_status = exitcode.EXIT_MAX_RUNTIME_EXCEEDED
         if self.last_attempt is not None:
             self.last_attempt.exit(exit_status)
         if self.retries_remaining is not None:
@@ -767,6 +779,26 @@ class ActionRun(Observable, Persistable):
 
         return transition_valid
 
+    def cancel(self) -> bool | None:
+        """Cancel this run and record when Tron marks it cancelled."""
+        if not self.machine.transition("cancel"):
+            return None
+
+        cancellation_time = timeutils.current_time()
+        self.exit_status = None
+        self.end_time = cancellation_time
+        if self.last_attempt is not None and self.last_attempt.end_time is None:
+            self.last_attempt.exit(None, cancellation_time)
+
+        # An automatic retry delay leaves the run in STARTING with a finished
+        # attempt. Once cancelled, its delayed callback must not restart it.
+        if self.in_delay is not None:
+            self.in_delay.cancel()
+            self.in_delay = None
+
+        self.notify(self.state)
+        return True
+
     def fail_unknown(self):
         """Failed with unknown reason."""
         log.warning(f"{self} failed with no exit code")
@@ -776,7 +808,10 @@ class ActionRun(Observable, Persistable):
         if self.in_delay is not None:
             self.in_delay.cancel()
             self.in_delay = None
-            self.fail(exitcode.EXIT_STOP_KILL)
+            if self.killed_for_max_runtime:
+                self.fail(exitcode.EXIT_MAX_RUNTIME_EXCEEDED)
+            else:
+                self.fail(exitcode.EXIT_STOP_KILL)
             return True
 
     @property
@@ -1353,9 +1388,10 @@ class KubernetesActionRun(ActionRun, Observer):
             self.fail(exitcode.EXIT_INVALID_COMMAND)
             return None
 
-        if attempt.command_config.docker_image is None:
+        if not attempt.command_config.docker_image:
             self.fail(exitcode.EXIT_KUBERNETES_TASK_INVALID)
             return None
+        attempt_number = len(self.attempts) - 1
         try:
             task = k8s_cluster.create_task(
                 action_run_id=self.id,
@@ -1364,7 +1400,11 @@ class KubernetesActionRun(ActionRun, Observer):
                 mem=attempt.command_config.mem,
                 disk=attempt.command_config.disk,
                 docker_image=attempt.command_config.docker_image,
-                env=build_environment(original_env=attempt.command_config.env, run_id=self.id),
+                env=build_environment(
+                    original_env=attempt.command_config.env,
+                    run_id=self.id,
+                    attempt_number=attempt_number,
+                ),
                 secret_env=attempt.command_config.secret_env,
                 secret_volumes=attempt.command_config.secret_volumes,
                 projected_sa_volumes=attempt.command_config.projected_sa_volumes,
@@ -1379,7 +1419,7 @@ class KubernetesActionRun(ActionRun, Observer):
                 pod_labels=build_labels(
                     run_id=self.id,
                     original_labels=attempt.command_config.labels,
-                    attempt_number=len(self.attempts) - 1,
+                    attempt_number=attempt_number,
                 ),
                 pod_annotations=attempt.command_config.annotations,
                 service_account_name=attempt.command_config.service_account_name,
@@ -1444,6 +1484,7 @@ class KubernetesActionRun(ActionRun, Observer):
             return None
 
         log.info(f"{self} recovering Kubernetes run")
+        attempt_number = len(self.attempts) - 1
         # try/except block here is necessary cause if this fails, jobs will get resetted to 0 and we dont want that to happen
         try:
             task = k8s_cluster.create_task(
@@ -1453,7 +1494,11 @@ class KubernetesActionRun(ActionRun, Observer):
                 mem=last_attempt.command_config.mem,
                 disk=last_attempt.command_config.disk,
                 docker_image=last_attempt.command_config.docker_image,
-                env=build_environment(original_env=last_attempt.command_config.env, run_id=self.id),
+                env=build_environment(
+                    original_env=last_attempt.command_config.env,
+                    run_id=self.id,
+                    attempt_number=attempt_number,
+                ),
                 secret_env=last_attempt.command_config.secret_env,
                 # the field_selector_env = {'PAASTA_POD_IP': ['status.podIP']} is in a diff format than
                 # the field_selector_env in submit_command function.
@@ -1471,7 +1516,7 @@ class KubernetesActionRun(ActionRun, Observer):
                 pod_labels=build_labels(
                     run_id=self.id,
                     original_labels=last_attempt.command_config.labels,
-                    attempt_number=len(self.attempts) - 1,
+                    attempt_number=attempt_number,
                 ),
                 pod_annotations=last_attempt.command_config.annotations,
                 service_account_name=last_attempt.command_config.service_account_name,
@@ -1733,6 +1778,9 @@ class ActionRunCollection:
     @property
     def end_time(self):
         if not self.is_done:
+            return None
+        cleanup_run = self.cleanup_action_run
+        if cleanup_run is not None and not cleanup_run.is_done:
             return None
         end_times = list(run.end_time for run in self.get_action_runs_with_cleanup() if run.end_time)
         return max(end_times) if any(end_times) else None

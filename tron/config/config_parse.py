@@ -2,9 +2,6 @@
 Parse a dictionary structure and return an immutable structure that
 contain a validated configuration.
 
-
-WARNING: it is *NOT* safe to delete classes that are being validated (or their attributes) if there are any references to them in DynamoDB until TRON-2200 is complete! (See DAR-2328)
-NOTE: this means that reverting a change that adds a new attribute is not safe :)
 """
 import datetime
 import getpass
@@ -331,22 +328,16 @@ class ValidateSecretVolume(Validator):
         # The 'or []' handles the case where valid_input.get('items') returns None.
         items = valid_input.get("items") or []
 
-        # Our secrets will really only ever have one key, so weirdly we only care about a single
-        # item of this array AND it must have the same name as the secret (which is the single key).
-        if len(items) > 1:
-            raise ConfigError(
-                "There is more than one item in the items array. This is unsupported as we don't support multi-key secrets."
-            )
-
+        # PaaSTA secrets are single-key Secrets whose key matches the secret name, but
+        # datastore credentials (see paasta's `datastore_credentials` soaconfig key) are
+        # projected from a single multi-key Secret with one item per credential. We
+        # therefore allow any number of items and don't require item keys to match the
+        # secret name; Kubernetes will fail the Pod if a key is missing from the Secret.
         processed_items = []
         modified = False
         default_mode = valid_input.get("default_mode", self.defaults["default_mode"])
-        secret_name = valid_input.get("secret_name")
 
         for item in items:
-            if item.key != secret_name:
-                raise ConfigError(f"Item key '{item.key}' does not match the volume's secret name '{secret_name}'")
-
             final_item = item
             if item.mode is None:
                 # Apply volume's default_mode to items without an explicit mode.
@@ -574,6 +565,8 @@ def valid_kubernetes_action(action, config_context):
                     keys=missing_keys,
                 ),
             )
+        if not action.get("docker_image"):
+            log.warning(f"Kubernetes executor for action {action['name']} has an empty docker_image")
 
 
 def valid_trigger_downstreams(trigger_downstreams, config_context):
@@ -654,12 +647,12 @@ class ValidateAction(Validator):
         "triggered_by": build_list_of_type_validator(valid_string, allow_empty=True),
         "on_upstream_rerun": config_utils.build_real_enum_validator(schema.ActionOnRerun),
         "trigger_timeout": config_utils.valid_time_delta,
-        "node_selectors:": valid_dict,
+        "node_selectors": valid_dict,
         "node_affinities": build_list_of_type_validator(valid_node_affinity, allow_empty=True),
         "topology_spread_constraints": build_list_of_type_validator(
             valid_topology_spread_constraints, allow_empty=True
         ),
-        "labels:": valid_dict,
+        "labels": valid_dict,
         "annotations": valid_dict,
         "service_account_name": valid_string,
         "ports": build_list_of_type_validator(valid_int, allow_empty=True),
@@ -744,7 +737,7 @@ class ValidateCleanupAction(Validator):
         "triggered_by": build_list_of_type_validator(valid_string, allow_empty=True),
         "on_upstream_rerun": config_utils.build_real_enum_validator(schema.ActionOnRerun),
         "trigger_timeout": config_utils.valid_time_delta,
-        "node_selectors:": valid_dict,
+        "node_selectors": valid_dict,
         "node_affinities": build_list_of_type_validator(valid_node_affinity, allow_empty=True),
         "topology_spread_constraints": build_list_of_type_validator(
             valid_topology_spread_constraints, allow_empty=True
@@ -792,7 +785,7 @@ class ValidateJob(Validator):
         "queueing": valid_bool,
         "enabled": valid_bool,
         "allow_overlap": valid_bool,
-        "max_runtime": config_utils.valid_time_delta,
+        "max_runtime": config_utils.valid_time_delta_or_none,
         "monitoring": valid_dict,
         "time_zone": valid_time_zone,
         "expected_runtime": config_utils.valid_time_delta,
@@ -880,6 +873,9 @@ class ValidateStatePersistence(Validator):
         "dynamodb_region": None,
         "table_name": None,
         "max_transact_write_items": 8,
+        "restore_workers": 5,
+        "batch_get_workers": 10,
+        "max_pool_connections": 30,
     }
 
     validators = {
@@ -889,14 +885,28 @@ class ValidateStatePersistence(Validator):
         "dynamodb_region": valid_string,
         "table_name": valid_string,
         "max_transact_write_items": valid_int,
+        "restore_workers": valid_int,
+        "batch_get_workers": valid_int,
+        "max_pool_connections": valid_int,
     }
 
     def post_validation(self, config, config_context):
         buffer_size = config.get("buffer_size")
+        max_pool_connections = config.get("max_pool_connections")
+        restore_workers = config.get("restore_workers")
+        batch_get_workers = config.get("batch_get_workers")
 
         if buffer_size and buffer_size < 1:
             path = config_context.path
             raise ConfigError("%s buffer_size must be >= 1." % path)
+
+        if max_pool_connections < 10:
+            path = config_context.path
+            raise ConfigError("%s max_pool_connections must be 10 or higher" % path)
+
+        if batch_get_workers < 3 or restore_workers < 3:
+            path = config_context.path
+            raise ConfigError("%s restore_workers and batch_get_workers must be 3 or higher" % path)
 
         store_type = config.get("store_type")
 
@@ -936,7 +946,7 @@ class ValidateMesos(Validator):
     validators = {
         "master_address": valid_master_address,
         "master_port": valid_int,
-        "secret": valid_string,
+        "secret_file": valid_string,
         "role": valid_string,
         "enabled": valid_bool,
         "default_volumes": build_list_of_type_validator(valid_volume, allow_empty=True),
@@ -987,6 +997,7 @@ DEFAULT_STATE_PERSISTENCE = ConfigState(
     name="tron_state",
     store_type="shelve",
     buffer_size=1,
+    restore_workers=5,
 )
 DEFAULT_NODE = ValidateNode().do_shortcut(node="localhost")
 
@@ -1005,6 +1016,7 @@ class ValidateConfig(Validator):
         "command_context": {},
         "ssh_options": ConfigSSHOptions(**ValidateSSHOptions.defaults),
         "time_zone": None,
+        "max_runtime": None,
         "state_persistence": DEFAULT_STATE_PERSISTENCE,
         "nodes": {
             "localhost": DEFAULT_NODE,
@@ -1024,6 +1036,7 @@ class ValidateConfig(Validator):
         "command_context": valid_command_context,
         "ssh_options": valid_ssh_options,
         "time_zone": valid_time_zone,
+        "max_runtime": config_utils.valid_time_delta_or_none,
         "state_persistence": valid_state_persistence,
         "nodes": nodes,
         "node_pools": node_pools,

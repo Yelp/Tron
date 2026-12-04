@@ -1,4 +1,5 @@
 import datetime
+import json
 import shutil
 import tempfile
 from unittest import mock
@@ -31,6 +32,7 @@ from tron.core.actionrun import MesosActionRun
 from tron.core.actionrun import min_filter
 from tron.core.actionrun import SSHActionRun
 from tron.serialize import filehandler
+from tron.utils import exitcode
 
 
 @pytest.fixture
@@ -476,6 +478,87 @@ class TestActionRun:
         assert self.action_run.cancel()
         assert self.action_run.is_cancelled
 
+    @pytest.mark.parametrize("state", [ActionRun.STARTING, ActionRun.RUNNING])
+    def test_cancel_active_run_records_one_timestamp_before_notify(self, state, mock_current_time):
+        cancellation_time = datetime.datetime(2026, 8, 24, 12, 34, 56)
+        mock_current_time.return_value = cancellation_time
+        attempt = ActionRunAttempt(
+            command_config=self.action_run.command_config,
+            start_time=datetime.datetime(2026, 8, 24, 12),
+        )
+        self.action_run.attempts.append(attempt)
+        self.action_run.machine.state = state
+
+        observed_state = []
+        observer = mock.Mock()
+        observer.handler.side_effect = lambda run, event, event_data: observed_state.append(
+            (event, run.end_time, run.last_attempt.end_time)
+        )
+        self.action_run.attach(True, observer)
+
+        assert self.action_run.cancel()
+
+        assert observed_state == [(ActionRun.CANCELLED, cancellation_time, cancellation_time)]
+        assert self.action_run.end_time == cancellation_time
+        assert attempt.end_time == cancellation_time
+        assert self.action_run.exit_status is None
+        assert attempt.exit_status is None
+        mock_current_time.assert_called_once_with()
+
+    @pytest.mark.parametrize("state", [ActionRun.SCHEDULED, ActionRun.QUEUED, ActionRun.WAITING])
+    def test_cancel_unstarted_run_without_attempt(self, state, mock_current_time):
+        cancellation_time = datetime.datetime(2026, 8, 24, 12, 34, 56)
+        mock_current_time.return_value = cancellation_time
+        self.action_run.machine.state = state
+
+        assert self.action_run.cancel()
+
+        assert self.action_run.end_time == cancellation_time
+        assert self.action_run.start_time is None
+        assert self.action_run.attempts == []
+        assert self.action_run.exit_status is None
+
+    def test_cancel_during_retry_delay_preserves_finished_attempt(self, mock_current_time):
+        attempt_end_time = datetime.datetime(2026, 8, 24, 12, 30)
+        cancellation_time = datetime.datetime(2026, 8, 24, 12, 34, 56)
+        mock_current_time.return_value = cancellation_time
+        attempt = ActionRunAttempt(
+            command_config=self.action_run.command_config,
+            start_time=datetime.datetime(2026, 8, 24, 12),
+            end_time=attempt_end_time,
+            exit_status=1,
+        )
+        self.action_run.attempts.append(attempt)
+        self.action_run.machine.state = ActionRun.STARTING
+        delayed_retry = mock.Mock()
+        self.action_run.in_delay = delayed_retry
+
+        assert self.action_run.cancel()
+
+        assert self.action_run.end_time == cancellation_time
+        assert attempt.end_time == attempt_end_time
+        assert attempt.exit_status == 1
+        delayed_retry.cancel.assert_called_once_with()
+        assert self.action_run.in_delay is None
+
+    def test_cancel_terminal_run_does_not_change_timestamps(self, mock_current_time):
+        original_end_time = datetime.datetime(2026, 8, 24, 12, 30)
+        attempt = ActionRunAttempt(
+            command_config=self.action_run.command_config,
+            end_time=original_end_time,
+            exit_status=1,
+        )
+        self.action_run.attempts.append(attempt)
+        self.action_run.machine.state = ActionRun.CANCELLED
+        self.action_run.end_time = original_end_time
+
+        assert not self.action_run.cancel()
+
+        assert self.action_run.end_time == original_end_time
+        assert attempt.end_time == original_end_time
+        assert attempt.exit_status == 1
+        mock_current_time.assert_not_called()
+
     def test__getattr__missing_attribute(self):
         with pytest.raises(AttributeError):
             self.action_run.__getattr__("is_not_a_real_state")
@@ -490,6 +573,11 @@ class TestActionRun:
         assert self.action_run._exit_unsuccessful(-1)
         assert self.action_run.is_starting
         assert self.action_run.retries_remaining == 1
+        assert self.action_run.start_time == 3
+        assert self.action_run.end_time is None
+        assert self.action_run.exit_status is None
+        assert self.action_run.attempts[0].end_time == 2
+        assert self.action_run.attempts[0].exit_status == -1
 
         assert self.action_run._exit_unsuccessful(-1)
         assert self.action_run.retries_remaining == 0
@@ -601,6 +689,15 @@ class TestActionRun:
         callLater.return_value = "delayed call"
         assert self.action_run._exit_unsuccessful(-1)
         assert self.action_run.in_delay == "delayed call"
+
+    def test_from_json_allows_missing_mesos_task_id_for_rollback(self):
+        attempt = self.action_run.create_attempt()
+        json_data = json.loads(ActionRunAttempt.to_json(attempt.state_data))
+        json_data.pop("mesos_task_id")
+
+        restored_state_data = ActionRunAttempt.from_json(json.dumps(json_data))
+
+        assert restored_state_data["mesos_task_id"] is None
 
 
 class TestActionRunFactoryTriggerTimeout:
@@ -1412,7 +1509,19 @@ class TestActionRunCollection:
         self.run_map["action_name"].end_time = datetime.datetime(2013, 5, 12)
         self.run_map["second_name"].machine.state = ActionRun.SUCCEEDED
         self.run_map["second_name"].end_time = max_end_time
+        self.run_map["cleanup"].machine.state = ActionRun.SUCCEEDED
+        self.run_map["cleanup"].end_time = datetime.datetime(2013, 6, 1)
         assert self.collection.end_time == max_end_time
+
+    def test_end_time_cleanup_not_done(self):
+        self.run_map["action_name"].machine.state = ActionRun.CANCELLED
+        self.run_map["action_name"].end_time = datetime.datetime(2013, 5, 12)
+        self.run_map["second_name"].machine.state = ActionRun.CANCELLED
+        self.run_map["second_name"].end_time = datetime.datetime(2013, 5, 12)
+        self.run_map["cleanup"].machine.state = ActionRun.STARTING
+
+        assert self.collection.is_done
+        assert self.collection.end_time is None
 
     def test_end_time_not_done(self):
         self.run_map["action_name"].end_time = datetime.datetime(2013, 5, 12)
@@ -1844,6 +1953,44 @@ class TestKubernetesActionRun:
         assert not mock_k8s_action_run.is_unknown
         assert mock_k8s_action_run.start.call_count == 1
 
+    @pytest.mark.parametrize("exit_status", [exitcode.EXIT_KUBERNETES_NODE_SCALEDOWN, 143, None])
+    def test_handler_exiting_after_max_runtime_kill(self, mock_k8s_action_run, exit_status):
+        mock_k8s_action_run.action_command = mock.create_autospec(
+            actioncommand.ActionCommand,
+            exit_status=exit_status,
+        )
+        mock_k8s_action_run.create_attempt()
+        mock_k8s_action_run.killed_for_max_runtime = True
+        mock_k8s_action_run.retries_remaining = -1
+        mock_k8s_action_run.machine.transition("start")
+        mock_k8s_action_run.machine.transition("started")
+        assert mock_k8s_action_run.handler(
+            mock_k8s_action_run.action_command,
+            ActionCommand.EXITING,
+        )
+        assert mock_k8s_action_run.is_failed
+        assert mock_k8s_action_run.exit_status == exitcode.EXIT_MAX_RUNTIME_EXCEEDED
+        assert mock_k8s_action_run.last_attempt.exit_status == exitcode.EXIT_MAX_RUNTIME_EXCEEDED
+
+    @pytest.mark.parametrize(
+        "killed_for_max_runtime,expected_exit_status",
+        [(True, exitcode.EXIT_MAX_RUNTIME_EXCEEDED), (False, exitcode.EXIT_STOP_KILL)],
+    )
+    def test_kill_during_retry_delay(self, mock_k8s_action_run, killed_for_max_runtime, expected_exit_status):
+        mock_k8s_action_run.create_attempt()
+        mock_k8s_action_run.machine.transition("start")
+        mock_k8s_action_run.in_delay = mock.Mock()
+        mock_k8s_action_run.killed_for_max_runtime = killed_for_max_runtime
+
+        assert mock_k8s_action_run.kill() is None
+        assert mock_k8s_action_run.is_failed
+        assert mock_k8s_action_run.exit_status == expected_exit_status
+
+    def test_create_attempt_resets_killed_for_max_runtime(self, mock_k8s_action_run):
+        mock_k8s_action_run.killed_for_max_runtime = True
+        mock_k8s_action_run.create_attempt()
+        assert not mock_k8s_action_run.killed_for_max_runtime
+
     def test_handler_exiting_failstart_failed(self, mock_k8s_action_run):
         mock_k8s_action_run.action_command = mock.create_autospec(
             actioncommand.ActionCommand,
@@ -2047,6 +2194,7 @@ class TestKubernetesActionRun:
 
             create_task_kwargs = mock_cluster_repo.get_cluster.return_value.create_task.call_args[1]
             assert create_task_kwargs["pod_labels"]["tron.yelp.com/attempt_number"] == "0"
+            assert create_task_kwargs["env"]["TRON_ATTEMPT_NUMBER"] == "0"
 
     @mock.patch("tron.core.actionrun.filehandler", autospec=True)
     @mock.patch("tron.core.actionrun.KubernetesClusterRepository", autospec=True)
@@ -2067,6 +2215,7 @@ class TestKubernetesActionRun:
 
             create_task_kwargs = mock_cluster_repo.get_cluster.return_value.create_task.call_args[1]
             assert create_task_kwargs["pod_labels"]["tron.yelp.com/attempt_number"] == "2"
+            assert create_task_kwargs["env"]["TRON_ATTEMPT_NUMBER"] == "2"
 
     @mock.patch("tron.core.actionrun.filehandler", autospec=True)
     @mock.patch("tron.core.actionrun.KubernetesClusterRepository", autospec=True)
@@ -2089,3 +2238,4 @@ class TestKubernetesActionRun:
 
             create_task_kwargs = mock_cluster_repo.get_cluster.return_value.create_task.call_args[1]
             assert create_task_kwargs["pod_labels"]["tron.yelp.com/attempt_number"] == "2"
+            assert create_task_kwargs["env"]["TRON_ATTEMPT_NUMBER"] == "2"
