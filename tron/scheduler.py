@@ -22,6 +22,9 @@ import datetime
 import logging
 import random
 
+import pytz
+from croniter import croniter
+
 from tron.config import schedule_parse
 from tron.utils import timeutils
 from tron.utils import trontimespec
@@ -29,7 +32,7 @@ from tron.utils import trontimespec
 log = logging.getLogger(__name__)
 
 
-def scheduler_from_config(config, time_zone):
+def scheduler_from_config(config, time_zone, job_name=None):
     """A factory for creating a scheduler from a configuration object."""
     if isinstance(config, schedule_parse.ConfigGrocScheduler):
         return GeneralScheduler(
@@ -45,18 +48,11 @@ def scheduler_from_config(config, time_zone):
         )
 
     if isinstance(config, schedule_parse.ConfigCronScheduler):
-        return GeneralScheduler(
+        return CronScheduler(
+            cron_expression=config.original,
             time_zone=time_zone,
-            minutes=config.minutes,
-            hours=config.hours,
-            monthdays=config.monthdays,
-            months=config.months,
-            weekdays=config.weekdays,
-            ordinals=config.ordinals,
-            seconds=[0],
-            name="cron",
-            original=config.original,
             jitter=config.jitter,
+            hash_id=job_name,
         )
 
     if isinstance(config, schedule_parse.ConfigDailyScheduler):
@@ -83,6 +79,95 @@ def get_jitter_str(time_delta):
     if not time_delta:
         return ""
     return " (+/- %s)" % time_delta
+
+
+class CronScheduler:
+    """Scheduler which uses croniter for standard cron expressions."""
+
+    schedule_on_complete = False
+
+    def __init__(self, cron_expression, time_zone=None, jitter=None, hash_id=None):
+        self.cron_expression = cron_expression
+        self.time_zone = time_zone or pytz.utc
+        self.jitter = jitter
+        self.hash_id = hash_id
+
+    def next_run_time(self, start_time):
+        """Calculate the next time the job should run after `start_time`.
+
+        start_time will be the run_time of the most-recent non-manual JobRun (i.e. almost always the previous
+        output of next_run_time() itself, or a value restored from DynamoDB after a Tron restart)
+
+        If the job has never had a run (or this is the first run after reenabling), then start_time will be None.
+        If start_time is None, then we fill in the current time.
+
+        self.time_zone is always set (it defaults to UTC if no time zone is specified in config). The schedule is
+        interpreted against self.time_zone's wall clock, and the result is returned in self.time_zone.
+
+        Corner cases:
+
+        1. start_time.tzinfo is None
+            This would only happen for a run_time restored from legacy DynamoDB state created before any time zone
+            was configured.
+            In this case, we interpret the naive value in self.time_zone.
+
+        2. self.time_zone != start_time.tzinfo
+            This happens exactly once, when a job's time_zone is changed in config: the start_time (in the old zone)
+            is converted to self.time_zone, and every subsequent run_time is in the new zone.
+        """
+        if not start_time:
+            start_time = timeutils.current_time(tz=self.time_zone)
+
+        # Before we pass start_time to croniter, we want to make sure that it has the following properties:
+        #
+        # 1. It is in self.time_zone (a naive start_time is interpreted in self.time_zone; an aware one is
+        #    converted).
+        # 2. It is a naive datetime (i.e. tzinfo=None).
+        #    This is to make sure that we handle DST shifts correctly.
+        #    Essentially, we want to behave as if every day has 24 hours, regardless of if DST is starting or ending
+        #    today. (The day when DST begins has 23 hours, and the day when DST ends has 25 hours.)
+
+        if start_time.tzinfo is None or start_time.tzinfo.utcoffset(start_time) is None:
+            start_time = trontimespec.naive_as_timezone(start_time, self.time_zone)
+        else:
+            start_time = start_time.astimezone(self.time_zone)
+        # Compute in naive local time so croniter doesn't see both
+        # occurrences of an ambiguous wall-clock hour during fall-back.
+        start_time = trontimespec.to_timezone(start_time, self.time_zone).replace(tzinfo=None)
+
+        it = croniter(self.cron_expression, start_time, hash_id=self.hash_id)
+        result = it.get_next(datetime.datetime)
+
+        # Re-localize with Tron's DST policy (pick first occurrence for
+        # ambiguous times, skip non-existent times on spring-forward), then
+        # normalize to the canonical wall-time representation at the same
+        # UTC instant (for example, nonexistent 02:30 PST becomes 03:30 PDT).
+        result = trontimespec.naive_as_timezone(result, self.time_zone)
+        result = self.time_zone.normalize(result)
+
+        return result + get_jitter(self.jitter)
+
+    def __str__(self):
+        return f"cron {self.cron_expression}{get_jitter_str(self.jitter)}"
+
+    def __eq__(self, other):
+        return (
+            hasattr(other, "cron_expression")
+            and self.cron_expression == other.cron_expression
+            and self.time_zone == other.time_zone
+        )
+
+    def __ne__(self, other):
+        return not self == other
+
+    def get_jitter(self):
+        return self.jitter
+
+    def get_name(self):
+        return "cron"
+
+    def get_value(self):
+        return self.cron_expression
 
 
 class GeneralScheduler:
@@ -114,11 +199,10 @@ class GeneralScheduler:
                       1..12
         weekdays    - the days of the week that this should run, as a set of
                       integers, 0=Sunday, 6=Saturday
-        timezone    - the optional timezone as a string for this specification.
-                      Defaults to UTC - valid entries are things like
-                      Australia/Victoria or PST8PDT.
+        time_zone   - the pytz time zone for this schedule.
+                      Defaults to UTC if not specified.
         """
-        self.time_zone = time_zone
+        self.time_zone = time_zone or pytz.utc
         self.jitter = jitter
         self.name = name or "daily"
         self.original = original or ""
@@ -131,24 +215,23 @@ class GeneralScheduler:
             hours=hours,
             minutes=minutes,
             seconds=seconds,
-            timezone=time_zone.zone if time_zone else None,
+            timezone=self.time_zone.zone,
         )
 
     def next_run_time(self, start_time):
         """Find the next time to run."""
         if not start_time:
             start_time = timeutils.current_time(tz=self.time_zone)
-        elif self.time_zone:
-            if (
-                start_time.tzinfo is None
-                or start_time.tzinfo.utcoffset(
-                    start_time,
-                )
-                is None
-            ):
-                # tz-naive start times need to be localized first to the requested
-                # time zone.
-                start_time = trontimespec.naive_as_timezone(start_time, self.time_zone)
+        if (
+            start_time.tzinfo is None
+            or start_time.tzinfo.utcoffset(
+                start_time,
+            )
+            is None
+        ):
+            # tz-naive start times need to be localized first to the requested
+            # time zone.
+            start_time = trontimespec.naive_as_timezone(start_time, self.time_zone)
 
         return self.time_spec.get_match(start_time) + get_jitter(self.jitter)
 
