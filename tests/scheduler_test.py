@@ -221,12 +221,15 @@ class SchedulerDSTTestBase:
             first_run,
             pacific.localize(datetime.datetime(2011, 11, 6, 1, 30), is_dst=True),
         )
+        assert_equal(first_run.isoformat(), "2011-11-06T01:30:00-07:00")
 
         # After the first 01:30, the next run should be 01:30 PST the next day.
+        next_run = sch.next_run_time(first_run)
         assert_equal(
-            sch.next_run_time(first_run),
+            next_run,
             pacific.localize(datetime.datetime(2011, 11, 7, 1, 30)),
         )
+        assert_equal(next_run.isoformat(), "2011-11-07T01:30:00-08:00")
 
     def test_correct_time(self):
         utc = pytz.timezone("UTC")
@@ -257,6 +260,8 @@ class SchedulerDSTTestBase:
             first_run,
             pacific.localize(datetime.datetime(2011, 3, 13, 3, 30)),
         )
+        assert_equal(first_run.isoformat(), "2011-03-13T03:30:00-07:00")
+        assert_equal(first_run.astimezone(pytz.utc).isoformat(), "2011-03-13T10:30:00+00:00")
 
         # Once Pacific time is in PDT, the next run returns to 02:30.
         assert_equal(
@@ -406,6 +411,32 @@ class CronSchedulerDSTTest(SchedulerDSTTestBase, TestCase):
             "%d %d * * *" % (minute, hour),
             time_zone=time_zone,
         )
+
+    def test_2027_nonexistent_time_has_canonical_local_representation(self):
+        pacific = pytz.timezone("US/Pacific")
+        sch = scheduler.CronScheduler("30 2 * * *", time_zone=pacific)
+        start = pacific.localize(datetime.datetime(2027, 3, 14, 1, 45))
+
+        first_run = sch.next_run_time(start)
+        assert_equal(first_run.isoformat(), "2027-03-14T03:30:00-07:00")
+        assert_equal(first_run.astimezone(pytz.utc).isoformat(), "2027-03-14T10:30:00+00:00")
+
+        next_run = sch.next_run_time(first_run)
+        assert_equal(next_run.isoformat(), "2027-03-15T02:30:00-07:00")
+        assert_equal(next_run.astimezone(pytz.utc).isoformat(), "2027-03-15T09:30:00+00:00")
+
+    def test_2027_subhourly_runs_after_spring_gap_are_canonical(self):
+        pacific = pytz.timezone("US/Pacific")
+        sch = scheduler.CronScheduler("*/15 * * * *", time_zone=pacific)
+        start = pacific.localize(datetime.datetime(2027, 3, 14, 1, 45))
+
+        first_run = sch.next_run_time(start)
+        assert_equal(first_run.isoformat(), "2027-03-14T03:00:00-07:00")
+        assert_equal(first_run.astimezone(pytz.utc).isoformat(), "2027-03-14T10:00:00+00:00")
+
+        next_run = sch.next_run_time(first_run)
+        assert_equal(next_run.isoformat(), "2027-03-14T03:15:00-07:00")
+        assert_equal(next_run.astimezone(pytz.utc).isoformat(), "2027-03-14T10:15:00+00:00")
 
 
 def parse_groc(config):

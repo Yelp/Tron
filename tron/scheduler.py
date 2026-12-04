@@ -139,8 +139,11 @@ class CronScheduler:
         result = it.get_next(datetime.datetime)
 
         # Re-localize with Tron's DST policy (pick first occurrence for
-        # ambiguous times, skip non-existent times on spring-forward).
+        # ambiguous times, skip non-existent times on spring-forward), then
+        # normalize to the canonical wall-time representation at the same
+        # UTC instant (for example, nonexistent 02:30 PST becomes 03:30 PDT).
         result = trontimespec.naive_as_timezone(result, self.time_zone)
+        result = self.time_zone.normalize(result)
 
         return result + get_jitter(self.jitter)
 
