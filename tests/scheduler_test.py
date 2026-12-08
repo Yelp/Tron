@@ -75,6 +75,14 @@ class TestCronSchedulerImpossibleDate(TestCase):
         with pytest.raises(CroniterBadDateError):
             sched.next_run_time(start_time)
 
+    def test_hash_id_participates_in_equality(self):
+        original = scheduler.CronScheduler("H * * * *", hash_id="ns.old")
+        renamed = scheduler.CronScheduler("H * * * *", hash_id="ns.new")
+        same = scheduler.CronScheduler("H * * * *", hash_id="ns.old")
+
+        assert original != renamed
+        assert original == same
+
 
 class GeneralSchedulerTestCase(testingutils.MockTimeTestCase):
 
@@ -280,40 +288,26 @@ class SchedulerDSTTestBase:
         )
 
     def test_handles_unsetting_the_time_zone(self):
-        """With no configured time zone, the scheduler defaults to UTC: the
-        schedule is interpreted against a UTC wall clock (the documented
-        default), not against the start_time's own time zone, and the result
-        is returned in UTC.
-        """
-        eastern = pytz.timezone("US/Eastern")
+        """No configured time zone preserves naive system-local scheduling."""
         sch = self.make_scheduler(None, 1, 30)
-        start = eastern.localize(datetime.datetime(2012, 1, 15, 3, 45))
+        start = datetime.datetime(2012, 1, 15, 3, 45)
 
-        # The start time is 08:45 UTC. The next 01:30 UTC is the following
-        # day, even though that (20:30 on Jan 15 in Eastern time) is earlier
-        # than the start time on the wall clock in Eastern time. The
-        # schedule must not be interpreted as "01:30 Eastern" just because
-        # the start_time happened to be expressed in Eastern: it stays
-        # anchored to UTC.
         next_run = sch.next_run_time(start)
-        assert_equal(
-            next_run,
-            pytz.utc.localize(datetime.datetime(2012, 1, 16, 1, 30, 0)),
-        )
-        assert_equal(next_run.tzinfo.zone, "UTC")
 
-    def test_defaults_to_utc_when_no_time_zone_is_configured(self):
-        """A scheduler built without a time zone gets UTC, so its run times
-        are timezone-aware and anchored to a UTC wall clock.
-        """
+        assert_equal(next_run, datetime.datetime(2012, 1, 16, 1, 30))
+        assert next_run.tzinfo is None
+
+    def test_defaults_to_system_local_time_when_no_time_zone_is_configured(self):
+        """No configured time zone retains Tron's legacy system-local default."""
         sch = self.make_scheduler(None, 1, 30)
-        assert_equal(sch.time_zone, pytz.utc)
+        assert sch.time_zone is None
+        now = datetime.datetime(2012, 1, 15, 0, 45)
 
-        start = pytz.utc.localize(datetime.datetime(2012, 1, 15, 0, 45))
-        assert_equal(
-            sch.next_run_time(start),
-            pytz.utc.localize(datetime.datetime(2012, 1, 15, 1, 30)),
-        )
+        with mock.patch.object(timeutils, "current_time", lambda tz=None: now):
+            next_run = sch.next_run_time(None)
+
+        assert_equal(next_run, datetime.datetime(2012, 1, 15, 1, 30))
+        assert next_run.tzinfo is None
 
     def test_handles_changing_the_time_zone(self):
         """With a configured time zone, the schedule is interpreted against

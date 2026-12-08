@@ -22,7 +22,6 @@ import datetime
 import logging
 import random
 
-import pytz
 from croniter import croniter
 
 from tron.config import schedule_parse
@@ -88,7 +87,7 @@ class CronScheduler:
 
     def __init__(self, cron_expression, time_zone=None, jitter=None, hash_id=None):
         self.cron_expression = cron_expression
-        self.time_zone = time_zone or pytz.utc
+        self.time_zone = time_zone
         self.jitter = jitter
         self.hash_id = hash_id
 
@@ -101,7 +100,7 @@ class CronScheduler:
         If the job has never had a run (or this is the first run after reenabling), then start_time will be None.
         If start_time is None, then we fill in the current time.
 
-        self.time_zone is always set (it defaults to UTC if no time zone is specified in config). The schedule is
+        If self.time_zone is None, preserve Tron's legacy naive system-local scheduling. Otherwise, the schedule is
         interpreted against self.time_zone's wall clock, and the result is returned in self.time_zone.
 
         Corner cases:
@@ -117,6 +116,15 @@ class CronScheduler:
         """
         if not start_time:
             start_time = timeutils.current_time(tz=self.time_zone)
+
+        if self.time_zone is None:
+            # Legacy configs without a time zone use naive system-local times,
+            # including naive run times restored from DynamoDB.
+            if start_time.tzinfo is not None and start_time.tzinfo.utcoffset(start_time) is not None:
+                start_time = start_time.astimezone()
+            start_time = start_time.replace(tzinfo=None)
+            it = croniter(self.cron_expression, start_time, hash_id=self.hash_id)
+            return it.get_next(datetime.datetime) + get_jitter(self.jitter)
 
         # Before we pass start_time to croniter, we want to make sure that it has the following properties:
         #
@@ -155,6 +163,7 @@ class CronScheduler:
             hasattr(other, "cron_expression")
             and self.cron_expression == other.cron_expression
             and self.time_zone == other.time_zone
+            and self.hash_id == other.hash_id
         )
 
     def __ne__(self, other):
@@ -200,9 +209,9 @@ class GeneralScheduler:
         weekdays    - the days of the week that this should run, as a set of
                       integers, 0=Sunday, 6=Saturday
         time_zone   - the pytz time zone for this schedule.
-                      Defaults to UTC if not specified.
+                      Defaults to naive system-local time if not specified.
         """
-        self.time_zone = time_zone or pytz.utc
+        self.time_zone = time_zone
         self.jitter = jitter
         self.name = name or "daily"
         self.original = original or ""
@@ -215,23 +224,26 @@ class GeneralScheduler:
             hours=hours,
             minutes=minutes,
             seconds=seconds,
-            timezone=self.time_zone.zone,
+            timezone=self.time_zone.zone if self.time_zone else None,
         )
 
     def next_run_time(self, start_time):
         """Find the next time to run."""
         if not start_time:
             start_time = timeutils.current_time(tz=self.time_zone)
-        if (
-            start_time.tzinfo is None
-            or start_time.tzinfo.utcoffset(
-                start_time,
-            )
-            is None
-        ):
-            # tz-naive start times need to be localized first to the requested
-            # time zone.
-            start_time = trontimespec.naive_as_timezone(start_time, self.time_zone)
+        if self.time_zone:
+            if (
+                start_time.tzinfo is None
+                or start_time.tzinfo.utcoffset(
+                    start_time,
+                )
+                is None
+            ):
+                # tz-naive start times need to be localized first to the requested
+                # time zone.
+                start_time = trontimespec.naive_as_timezone(start_time, self.time_zone)
+            else:
+                start_time = start_time.astimezone(self.time_zone)
 
         return self.time_spec.get_match(start_time) + get_jitter(self.jitter)
 
