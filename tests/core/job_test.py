@@ -351,6 +351,7 @@ class TestJobScheduler:
 
         self.job_scheduler.schedule()
 
+        self.job.runs.get_newest.assert_called_once_with(include_manual=False)
         self.job.scheduler.next_run_time.assert_called_once_with("a_run_time")
         assert self.job_scheduler.create_and_schedule_runs.call_args_list == [
             mock.call(next_run_time=self.job.scheduler.next_run_time.return_value),

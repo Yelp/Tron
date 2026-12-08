@@ -292,8 +292,7 @@ def parse_groc_expression(config, config_context):
 def valid_cron_scheduler(config, config_context):
     """Parse a cron schedule."""
     expression = re.sub(r"\s*,\s*", ",", config.value.strip())
-    job_name = getattr(config_context, "job_name", None)
-    hash_id = job_name if isinstance(job_name, (bytes, str)) else "validation_placeholder"
+    hash_id = config_context.job_name or "validation_placeholder"
     if not croniter.is_valid(expression, hash_id=hash_id):
         msg = "Invalid cron scheduler %s: %s"
         raise ConfigError(msg % (config_context.path, expression))
