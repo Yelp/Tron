@@ -117,7 +117,8 @@ class FieldParser:
                     min_value, max_value = self.bounds
             else:
                 step = self.validate_bounds(match_groups["step"])
-        return self.get_range(min_value, max_value, step, hashed=hashed)
+        values: list[int | str] = list(self.get_range(min_value, max_value, step, hashed=hashed))
+        return values
 
     def expand_hash(self, match: re.Match, hash_id: str | None) -> str:
         """Expand one H expression using croniter's CRC32-based algorithm."""
