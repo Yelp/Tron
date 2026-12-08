@@ -257,7 +257,11 @@ class ConfigContext:
         self.job_name = job_name
 
     def build_child_context(self, path, job_name=None):
-        """Construct a new ConfigContext based on this one."""
+        """Construct a child context, inheriting the current job by default.
+
+        Job validation supplies a new job_name only when entering a different
+        job; nested fields within that job inherit its fully-qualified name.
+        """
         path = f"{self.path}.{path}"
         args = (
             path,

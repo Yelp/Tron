@@ -24,7 +24,7 @@ from tron.utils import timeutils
 class TestSchedulerFromConfig(TestCase):
     def test_cron_scheduler(self):
         line = "cron */5 * * 7,8 *"
-        config_context = mock.Mock(path="test")
+        config_context = mock.Mock(path="test", job_name=None)
         config = schedule_parse.valid_schedule(line, config_context)
         sched = scheduler.scheduler_from_config(config=config, time_zone=None)
         start_time = datetime.datetime(2012, 3, 14, 15, 9, 26)

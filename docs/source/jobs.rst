@@ -350,7 +350,9 @@ Hashed expressions
 Tron supports Jenkins-style ``H`` (hashed) expressions for distributing jobs
 evenly without manual coordination. The hash is seeded by the fully-qualified
 job name and uses a CRC32-based algorithm, so the resolved schedule is
-consistent across restarts.
+consistent across restarts. Hash assignments are not guaranteed to remain
+unchanged across Tron releases; an algorithm change may move a job's assigned
+times and should be reviewed before upgrading.
 
 ::
 

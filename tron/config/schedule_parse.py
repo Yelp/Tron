@@ -290,13 +290,14 @@ def parse_groc_expression(config, config_context):
 def valid_cron_scheduler(config, config_context):
     """Parse a cron schedule."""
     expression = re.sub(r"\s*,\s*", ",", config.value.strip())
-    job_name = getattr(config_context, "job_name", None)
-    hash_id = job_name if isinstance(job_name, (bytes, str)) else "validation_placeholder"
+    hash_id = config_context.job_name or "validation_placeholder"
     try:
         crontab_kwargs = crontab.parse_crontab(expression, hash_id=hash_id)
         if crontab_kwargs["monthdays"] is not None and crontab_kwargs["weekdays"] is not None:
             raise ValueError("cannot supply both monthdays and weekdays")
 
+        # Syntax parsing alone does not reject dates which can never occur.
+        # Use a leap year for the bounds so that February 29 remains valid.
         monthdays = crontab_kwargs["monthdays"]
         months = crontab_kwargs["months"] or list(range(1, 13))
         if monthdays is not None and not any(

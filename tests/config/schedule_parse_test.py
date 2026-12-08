@@ -1,6 +1,8 @@
 import datetime
 from unittest import mock
 
+import pytest
+
 from testifycompat import assert_equal
 from testifycompat import assert_raises
 from testifycompat import run
@@ -121,32 +123,30 @@ class TestValidCronScheduler(TestCase):
     def test_impossible_date_rejected(self):
         assert_raises(ConfigError, self.validate, "0 0 30 2 *")
 
-    def test_impossible_hashed_dates_rejected_for_job_name(self):
-        cases = (
-            ("0 0 H 2 *", "ns.job8"),
-            ("0 0 31 H *", "ns.job0"),
-        )
-        for expression, job_name in cases:
-            with self.subTest(expression=expression, job_name=job_name):
-                config = schedule_parse.ConfigGenericSchedule("cron", expression, None)
-                context = config_utils.ConfigContext(
-                    path=f"ns.jobs.Job.{job_name.rsplit('.', 1)[-1]}.schedule",
-                    nodes=(),
-                    command_context={},
-                    namespace="ns",
-                    job_name=job_name,
-                )
-                assert_raises(
-                    ConfigError,
-                    schedule_parse.valid_cron_scheduler,
-                    config,
-                    context,
-                )
-
     def test_leap_day_is_not_impossible(self):
         config = self.validate("0 0 29 2 *")
         assert_equal(config.monthdays, [29])
         assert_equal(config.months, [2])
+
+
+@pytest.mark.parametrize(
+    "expression,job_name",
+    [
+        ("0 0 H 2 *", "ns.job8"),
+        ("0 0 31 H *", "ns.job0"),
+    ],
+)
+def test_impossible_hashed_dates_rejected_for_job_name(expression, job_name):
+    config = schedule_parse.ConfigGenericSchedule("cron", expression, None)
+    context = config_utils.ConfigContext(
+        path=f"ns.jobs.Job.{job_name.rsplit('.', 1)[-1]}.schedule",
+        nodes=(),
+        command_context={},
+        namespace="ns",
+        job_name=job_name,
+    )
+    with pytest.raises(ConfigError):
+        schedule_parse.valid_cron_scheduler(config, context)
 
 
 class TestValidDailyScheduler(TestCase):

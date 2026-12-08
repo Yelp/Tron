@@ -27,7 +27,7 @@ HASHED_PREDEFINED_SCHEDULE = {
 }
 
 
-def convert_predefined(line: str, hash_id: bytes | str | None = None) -> str:
+def convert_predefined(line: str, hash_id: str | None = None) -> str:
     if not line.startswith("@"):
         return line
 
@@ -63,12 +63,14 @@ class FieldParser:
         return source.strip()
 
     def normalize_hashed(self, source: str) -> str:
+        # WeekdayFieldParser needs a separate path for hashed expressions:
+        # its legacy normalize() would also rewrite a step divisor of 7.
         return self.normalize(source)
 
     def get_groups(self, source: str) -> list[str]:
         return source.split(",")
 
-    def parse(self, source: str, hash_id: bytes | str | None = None) -> list[int | str] | None:
+    def parse(self, source: str, hash_id: str | None = None) -> list[int | str] | None:
         source = source.strip()
         if source == "*":
             return None
@@ -117,14 +119,13 @@ class FieldParser:
                 step = self.validate_bounds(match_groups["step"])
         return self.get_range(min_value, max_value, step, hashed=hashed)
 
-    def expand_hash(self, match: re.Match, hash_id: bytes | str | None) -> str:
+    def expand_hash(self, match: re.Match, hash_id: str | None) -> str:
         """Expand one H expression using croniter's CRC32-based algorithm."""
         if hash_id is None:
             raise ValueError("Hashed definitions must include hash_id")
-        if isinstance(hash_id, str):
-            hash_id = hash_id.encode("UTF-8")
-        elif not isinstance(hash_id, bytes):
-            raise TypeError("hash_id must be bytes or UTF-8 string")
+        if not isinstance(hash_id, str):
+            raise TypeError("hash_id must be a UTF-8 string")
+        hash_id_bytes = hash_id.encode("UTF-8")
 
         groups = match.groupdict()
         range_begin = int(groups["range_begin"]) if groups["range_begin"] is not None else None
@@ -139,17 +140,17 @@ class FieldParser:
             if divisor is not None:
                 if divisor == 0:
                     raise ValueError(f"Bad expression: {match.group(0)}")
-                value = self.get_hashed_value(hash_id, range_begin, range_begin + divisor - 1)
+                value = self.get_hashed_value(hash_id_bytes, range_begin, range_begin + divisor - 1)
                 return f"{value}-{range_end}/{divisor}"
-            return str(self.get_hashed_value(hash_id, range_begin, range_end))
+            return str(self.get_hashed_value(hash_id_bytes, range_begin, range_end))
 
         if divisor is not None:
             if divisor == 0:
                 raise ValueError(f"Bad expression: {match.group(0)}")
-            value = self.get_hashed_value(hash_id, min_bound, min_bound + divisor - 1)
+            value = self.get_hashed_value(hash_id_bytes, min_bound, min_bound + divisor - 1)
             return f"{value}-{max_bound}/{divisor}"
 
-        return str(self.get_hashed_value(hash_id, min_bound, max_bound))
+        return str(self.get_hashed_value(hash_id_bytes, min_bound, max_bound))
 
     def get_hashed_value(self, hash_id: bytes, range_begin: int, range_end: int) -> int:
         crc = binascii.crc32(hash_id) & 0xFFFFFFFF
@@ -167,7 +168,7 @@ class FieldParser:
 
         return min_value, min_value + 1
 
-    def get_range(self, min_value: int, max_value: int, step: int, hashed: bool = False) -> list[int | str]:
+    def get_range(self, min_value: int, max_value: int, step: int, hashed: bool = False) -> list[int]:
         if min_value < max_value:
             return list(range(min_value, max_value, step))
 
@@ -176,11 +177,10 @@ class FieldParser:
             # Match croniter's handling of a wrapped range. In particular,
             # preserve the step's phase when continuing at the lower bound.
             whole_field_range = list(range(min_bound, max_bound))
-            values: list[int | str] = list(range(min_value, max_bound, step))
+            values: list[int] = list(range(min_value, max_bound, step))
             to_skip = 0
             if values:
                 last_value = values[-1]
-                assert isinstance(last_value, int)
                 already_skipped = list(reversed(whole_field_range)).index(last_value)
                 current_position = whole_field_range.index(last_value)
                 if current_position + step > len(whole_field_range) and already_skipped < step:
@@ -277,9 +277,9 @@ second_parser = SecondFieldParser()
 
 
 # TODO: support L (for dow), W, #
-def parse_crontab(line: str, hash_id: bytes | str | None = None) -> dict:
-    if hash_id is not None and not isinstance(hash_id, (bytes, str)):
-        raise TypeError("hash_id must be bytes or UTF-8 string")
+def parse_crontab(line: str, hash_id: str | None = None) -> dict:
+    if hash_id is not None and not isinstance(hash_id, str):
+        raise TypeError("hash_id must be a UTF-8 string")
 
     line = line.strip()
     hashed_predefined = hash_id is not None and line.lower() in HASHED_PREDEFINED_SCHEDULE
