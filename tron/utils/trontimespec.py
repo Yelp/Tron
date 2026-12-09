@@ -266,7 +266,7 @@ class TimeSpecification:
                     second=time.second,
                     microsecond=0,
                 )
-                candidate = self.handle_timezone(candidate, start.tzinfo)
+                candidate = self.handle_timezone(candidate, self.timezone)
                 if not candidate:
                     continue
                 return candidate

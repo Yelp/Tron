@@ -82,8 +82,13 @@ def cron_frequency_minutes(cron_expr):
 
     minute_field, hour_field = parts[0], parts[1]
 
-    minutes = expand_cron_field(minute_field, 0, 59)
-    hours = expand_cron_field(hour_field, 0, 23)
+    try:
+        minutes = expand_cron_field(minute_field, 0, 59)
+        hours = expand_cron_field(hour_field, 0, 23)
+    except (TypeError, ValueError):
+        # Hashed and otherwise non-literal fields require the job's hash ID,
+        # which this calculation does not have, so their frequency is indeterminate.
+        return None
 
     if not minutes or not hours:
         return None

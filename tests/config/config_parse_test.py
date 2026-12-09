@@ -586,6 +586,38 @@ class TestNamedConfig(TestCase):
         )
         assert_equal(test_config, expected)
 
+    @mock.patch("tron.config.schedule_parse.croniter", autospec=True)
+    def test_cron_validation_uses_fully_qualified_job_name(self, mock_croniter):
+        mock_croniter.is_valid.return_value = True
+        master_config = dict(
+            nodes=[dict(name="node0", hostname="node0")],
+        )
+        test_config = dict(
+            jobs=[
+                dict(
+                    name="test_job",
+                    node="node0",
+                    schedule="cron 0 0 H 2 *",
+                    actions=[dict(name="action", command="command")],
+                ),
+            ],
+        )
+
+        validate_fragment(
+            "test_namespace",
+            test_config,
+            master_config,
+        )
+
+        mock_croniter.is_valid.assert_called_once_with(
+            "0 0 H 2 *",
+            hash_id="test_namespace.test_job",
+        )
+        mock_croniter.assert_called_once_with(
+            "0 0 H 2 *",
+            hash_id="test_namespace.test_job",
+        )
+
     def test_invalid_job_node_with_master_context(self):
         master_config = dict(
             nodes=[
