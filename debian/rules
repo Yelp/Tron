@@ -37,7 +37,7 @@ override_dh_shlibdeps:
 # ...we can probably remove this once we have our pypi ingestion pipeline do the
 # ARM builds for us :p
 override_dh_strip:
-	dh_strip -X_cffi_backend -Xcffi.libs/ -Xbsddb3
+	dh_strip -X_cffi_backend -Xcffi.libs/ -Xbsddb3 -X/gpgme/
 
 override_dh_installinit:
 	dh_installinit --noscripts
