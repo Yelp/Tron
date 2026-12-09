@@ -342,6 +342,9 @@ so the resolved time is consistent across restarts but different across jobs.
 This is useful when many jobs share the same logical schedule (e.g. "daily")
 but you don't want them all firing at midnight.
 
+Random ``R`` expressions are not supported; schedules must resolve
+deterministically.
+
 
 Complex
 ^^^^^^^

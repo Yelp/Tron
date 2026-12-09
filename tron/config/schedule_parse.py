@@ -289,9 +289,16 @@ def parse_groc_expression(config, config_context):
     )
 
 
+RANDOM_CRON_FIELD_RE = re.compile(r"R(?:\(\d+-\d+\))?(?:/\d+)?", re.IGNORECASE)
+
+
 def valid_cron_scheduler(config, config_context):
     """Parse a cron schedule."""
     expression = re.sub(r"\s*,\s*", ",", config.value.strip())
+    if any(RANDOM_CRON_FIELD_RE.fullmatch(field) for field in expression.split()):
+        msg = "Random cron expressions are not supported: %s at %s"
+        raise ConfigError(msg % (expression, config_context.path))
+
     hash_id = config_context.job_name or "validation_placeholder"
     if not croniter.is_valid(expression, hash_id=hash_id):
         msg = "Invalid cron scheduler %s: %s"

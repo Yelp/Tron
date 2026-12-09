@@ -97,6 +97,17 @@ class TestValidCronScheduler(TestCase):
     def test_invalid_config(self):
         assert_raises(ConfigError, self.validate, "* * *")
 
+    def test_random_config_rejected(self):
+        expressions = (
+            "R * * * *",
+            "r * * * *",
+            "R(0-59)/15 * * * *",
+            "* * * * R",
+        )
+        for expression in expressions:
+            with self.subTest(expression=expression):
+                assert_raises(ConfigError, self.validate, expression)
+
     def test_impossible_date_rejected(self):
         assert_raises(ConfigError, self.validate, "0 0 30 2 *")
 
