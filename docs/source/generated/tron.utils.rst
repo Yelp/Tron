@@ -8,7 +8,6 @@ Submodules
    :maxdepth: 4
 
    tron.utils.collections
-   tron.utils.crontab
    tron.utils.exitcode
    tron.utils.logreader
    tron.utils.observer
