@@ -290,21 +290,39 @@ def parse_groc_expression(config, config_context):
 
 
 RANDOM_CRON_FIELD_RE = re.compile(r"R(?:\(\d+-\d+\))?(?:/\d+)?", re.IGNORECASE)
+PREDEFINED_SCHEDULE = {
+    "@yearly": "0 0 1 1 *",
+    "@annually": "0 0 1 1 *",
+    "@monthly": "0 0 1 * *",
+    "@weekly": "0 0 * * 0",
+    "@daily": "0 0 * * *",
+    "@midnight": "0 0 * * *",
+    "@hourly": "0 * * * *",
+}
+
+
+def expand_predefined(expression):
+    """Expand aliases to Tron's traditional fixed schedules."""
+    return PREDEFINED_SCHEDULE.get(expression.lower(), expression)
 
 
 def valid_cron_scheduler(config, config_context):
     """Parse a cron schedule."""
     expression = re.sub(r"\s*,\s*", ",", config.value.strip())
-    if any(RANDOM_CRON_FIELD_RE.fullmatch(field) for field in expression.split()):
+    expanded_expression = expand_predefined(expression)
+    if len(expanded_expression.split()) != 5:
+        msg = "Invalid cron scheduler %s: exactly five fields are required"
+        raise ConfigError(msg % config_context.path)
+    if any(RANDOM_CRON_FIELD_RE.fullmatch(field) for field in expanded_expression.split()):
         msg = "Random cron expressions are not supported: %s at %s"
         raise ConfigError(msg % (expression, config_context.path))
 
     hash_id = config_context.job_name or "validation_placeholder"
-    if not croniter.is_valid(expression, hash_id=hash_id):
+    if not croniter.is_valid(expanded_expression, hash_id=hash_id):
         msg = "Invalid cron scheduler %s: %s"
         raise ConfigError(msg % (config_context.path, expression))
     try:
-        croniter(expression, hash_id=hash_id).get_next()
+        croniter(expanded_expression, hash_id=hash_id).get_next()
     except CroniterBadDateError:
         msg = "Cron expression %s at %s will never match a valid date"
         raise ConfigError(msg % (expression, config_context.path))

@@ -94,6 +94,27 @@ class TestValidCronScheduler(TestCase):
         config = self.validate("10 14 15-21 * 5")
         assert_equal(config.original, "10 14 15-21 * 5")
 
+    def test_predefined_schedules_keep_fixed_expansion(self):
+        expected = {
+            "@yearly": "0 0 1 1 *",
+            "@annually": "0 0 1 1 *",
+            "@monthly": "0 0 1 * *",
+            "@weekly": "0 0 * * 0",
+            "@daily": "0 0 * * *",
+            "@midnight": "0 0 * * *",
+            "@hourly": "0 * * * *",
+        }
+        for alias, expanded in expected.items():
+            with self.subTest(alias=alias):
+                config = self.validate(alias)
+                assert config.original == alias
+                assert schedule_parse.expand_predefined(config.original) == expanded
+
+    def test_six_and_seven_field_configs_rejected(self):
+        for expression in ("0 0 4 * * *", "0 0 4 * * * 2027"):
+            with self.subTest(expression=expression):
+                assert_raises(ConfigError, self.validate, expression)
+
     def test_invalid_config(self):
         assert_raises(ConfigError, self.validate, "* * *")
 

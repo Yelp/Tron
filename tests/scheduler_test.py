@@ -44,6 +44,22 @@ class TestSchedulerFromConfig(TestCase):
         )
         assert_equal(str(sched), "cron */5 * * 7,8 *")
 
+    def test_predefined_cron_scheduler_preserves_fixed_midnight(self):
+        config_context = config_utils.ConfigContext(
+            path="test",
+            nodes=(),
+            command_context={},
+            namespace="test",
+            job_name="hello",
+        )
+        config = schedule_parse.valid_schedule("cron @daily", config_context)
+        sched = scheduler.scheduler_from_config(config=config, time_zone=None)
+
+        next_time = sched.next_run_time(datetime.datetime(2020, 1, 1))
+
+        assert_equal(next_time, datetime.datetime(2020, 1, 2))
+        assert_equal(str(sched), "cron @daily")
+
     def test_daily_scheduler(self):
         pacific = pytz.timezone("US/Pacific")
         config_context = config_utils.NullConfigContext

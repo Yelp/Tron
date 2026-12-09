@@ -87,6 +87,7 @@ class CronScheduler:
 
     def __init__(self, cron_expression, time_zone=None, jitter=None, hash_id=None):
         self.cron_expression = cron_expression
+        self.expanded_cron_expression = schedule_parse.expand_predefined(cron_expression)
         self.time_zone = time_zone
         self.jitter = jitter
         self.hash_id = hash_id
@@ -123,7 +124,7 @@ class CronScheduler:
             if start_time.tzinfo is not None and start_time.tzinfo.utcoffset(start_time) is not None:
                 start_time = start_time.astimezone()
             start_time = start_time.replace(tzinfo=None)
-            it = croniter(self.cron_expression, start_time, hash_id=self.hash_id)
+            it = croniter(self.expanded_cron_expression, start_time, hash_id=self.hash_id)
             return it.get_next(datetime.datetime) + get_jitter(self.jitter)
 
         # Before we pass start_time to croniter, we want to make sure that it has the following properties:
@@ -143,7 +144,7 @@ class CronScheduler:
         # occurrences of an ambiguous wall-clock hour during fall-back.
         start_time = trontimespec.to_timezone(start_time, self.time_zone).replace(tzinfo=None)
 
-        it = croniter(self.cron_expression, start_time, hash_id=self.hash_id)
+        it = croniter(self.expanded_cron_expression, start_time, hash_id=self.hash_id)
         result = it.get_next(datetime.datetime)
 
         # Re-localize with Tron's DST policy (pick first occurrence for
@@ -161,7 +162,7 @@ class CronScheduler:
     def __eq__(self, other):
         return (
             hasattr(other, "cron_expression")
-            and self.cron_expression == other.cron_expression
+            and self.expanded_cron_expression == other.expanded_cron_expression
             and self.time_zone == other.time_zone
             and self.hash_id == other.hash_id
         )
