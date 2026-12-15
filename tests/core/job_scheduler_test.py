@@ -436,6 +436,15 @@ class TestJobSchedulerOther(TestCase):
             next_run_time=pending_run.run_time,
         )
 
+    def test_update_from_job_scheduler_tracks_previous_scheduler(self):
+        old_scheduler = self.job.scheduler
+        self.job.update_from_job = mock.Mock()
+        _, new_job_scheduler = self._make_job_scheduler("jobname", True)
+
+        self.job_scheduler.update_from_job_scheduler(new_job_scheduler)
+
+        assert self.job_scheduler.previous_scheduler is old_scheduler
+
     def test_update_from_job_scheduler_disable(self):
         new_job, new_job_scheduler = self._make_job_scheduler("jobname", False)
         self.job.update_from_job = mock.Mock()

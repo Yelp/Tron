@@ -100,17 +100,15 @@ class JobScheduler(Observer):
         if not self.job.enabled:
             return
 
-        # Reuse the pending run's time only when the schedule is unchanged,
-        # preserving the behavior introduced in #674. When the cron schedule
-        # changes, do not recreate the old run under the new scheduler.
+        # Reuse the pending run's time when the schedule is unchanged or when
+        # there is no previous scheduler to compare against (preserving #674's
+        # behavior for queued jobs). When the cron schedule actually changes,
+        # do not recreate the old run under the new scheduler.
         pending_run_times = [j.run_time for j in list(self.job.runs.get_pending())]
         if len(pending_run_times) != 1:
             log.warning(f"{self.job} has {len(pending_run_times)} pending runs, not 1")
-        next_run_time = (
-            pending_run_times[0]
-            if pending_run_times and (self.previous_scheduler is None or self.previous_scheduler == self.job.scheduler)
-            else None
-        )
+        schedule_changed = self.previous_scheduler is not None and self.previous_scheduler != self.job.scheduler
+        next_run_time = None if schedule_changed or not pending_run_times else pending_run_times[0]
 
         self.job.runs.remove_pending()
         self.create_and_schedule_runs(next_run_time=next_run_time)
