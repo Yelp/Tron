@@ -95,18 +95,19 @@ class JobScheduler(Observer):
         return manual_runs
 
     def schedule_reconfigured(self):
-        """Remove the pending run and create new runs with the new JobScheduler."""
+        """Cancel the pending run and create new runs with the new JobScheduler."""
         if not self.job.enabled:
             return
 
-        # when reconfiguring, preserve the latest scheduled run's time
+        # Do not preserve the latest scheduled run's time: reusing it would
+        # recreate the old run under the new scheduler before its next run is
+        # also scheduled.
         pending_run_times = [j.run_time for j in list(self.job.runs.get_pending())]
         if len(pending_run_times) != 1:
             log.warning(f"{self.job} has {len(pending_run_times)} pending runs, not 1")
-        next_run_time = None if len(pending_run_times) == 0 else pending_run_times[0]
 
         self.job.runs.remove_pending()
-        self.create_and_schedule_runs(next_run_time=next_run_time)
+        self.create_and_schedule_runs(next_run_time=None)
 
     def schedule(self):
         """Schedule the next run for this job by setting a callback to fire

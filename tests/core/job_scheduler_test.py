@@ -404,6 +404,21 @@ class TestJobSchedulerOther(TestCase):
         assert not self.job.enabled
         assert self.job.runs.cancel_pending.call_count == 1
 
+    def test_schedule_reconfigured_does_not_reuse_pending_run_time(self):
+        pending_run = mock.Mock(run_time=datetime.datetime(2026, 1, 1, 12, 0))
+        self.job.runs.get_pending.return_value = [pending_run]
+        self.job.runs.cancel_pending = mock.Mock()
+        self.job.runs.remove_pending = mock.Mock()
+        self.job_scheduler.create_and_schedule_runs = mock.Mock()
+
+        self.job_scheduler.schedule_reconfigured()
+
+        self.job.runs.cancel_pending.assert_not_called()
+        self.job.runs.remove_pending.assert_called_once_with()
+        self.job_scheduler.create_and_schedule_runs.assert_called_once_with(
+            next_run_time=None,
+        )
+
     def test_update_from_job_scheduler_disable(self):
         new_job, new_job_scheduler = self._make_job_scheduler("jobname", False)
         self.job.update_from_job = mock.Mock()
