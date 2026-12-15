@@ -22,6 +22,7 @@ class JobScheduler(Observer):
 
     def __init__(self, job: Job):
         self.job = job
+        self.previous_scheduler = None
         self.watch(job)
 
     def restore_state(self, job_state_data, config_action_runner):
@@ -95,15 +96,19 @@ class JobScheduler(Observer):
         return manual_runs
 
     def schedule_reconfigured(self):
-        """Remove the pending run and create new runs with the new JobScheduler."""
+        """Cancel the pending run and create new runs with the new JobScheduler."""
         if not self.job.enabled:
             return
 
-        # when reconfiguring, preserve the latest scheduled run's time
+        # Reuse the pending run's time when the schedule is unchanged or when
+        # there is no previous scheduler to compare against (preserving #674's
+        # behavior for queued jobs). When the cron schedule actually changes,
+        # do not recreate the old run under the new scheduler.
         pending_run_times = [j.run_time for j in list(self.job.runs.get_pending())]
         if len(pending_run_times) != 1:
             log.warning(f"{self.job} has {len(pending_run_times)} pending runs, not 1")
-        next_run_time = None if len(pending_run_times) == 0 else pending_run_times[0]
+        schedule_changed = self.previous_scheduler is not None and self.previous_scheduler != self.job.scheduler
+        next_run_time = None if schedule_changed or not pending_run_times else pending_run_times[0]
 
         self.job.runs.remove_pending()
         self.create_and_schedule_runs(next_run_time=next_run_time)
@@ -124,6 +129,7 @@ class JobScheduler(Observer):
         curr_job = self.get_job()
         new_job = job_scheduler.get_job()
 
+        self.previous_scheduler = curr_job.scheduler
         curr_job.update_from_job(new_job)
 
         # Since job updating only copies equality attributes (defined in the Job
