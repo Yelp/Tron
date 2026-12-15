@@ -338,7 +338,7 @@ class TestJobScheduler:
         assert self.job.runs.remove_pending.call_count == 1
         assert self.job_scheduler.create_and_schedule_runs.call_args_list == [
             mock.call(
-                next_run_time=None,
+                next_run_time="a_run_time",
             ),
         ]
 
