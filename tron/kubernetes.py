@@ -57,6 +57,23 @@ def combine_volumes(
     return list(result.values())
 
 
+class _TaskLogger(Logger):
+    """Keep the action-run name and stderr handler local to this task attempt."""
+
+    def __init__(self, task: "KubernetesTask") -> None:
+        # getLogger() would retain each run ID and its stderr stream for the
+        # life of the process, and reuse that stream on subsequent attempts.
+        super().__init__(f"{__name__}.{task.id}")
+        self.parent = log
+        handler = logging.StreamHandler(task.stderr)
+        handler.setFormatter(logging.Formatter(KUBERNETES_TASK_LOG_FORMAT))
+        self.addHandler(handler)
+
+    def isEnabledFor(self, level: int) -> bool:
+        # Logging only invalidates cached level checks on registered loggers.
+        return not self.disabled and self.manager.disable < level and level >= self.getEffectiveLevel()
+
+
 class KubernetesTask(ActionCommand):
     def __init__(
         self, action_run_id: str, task_config: KubernetesTaskConfig, serializer: OutputStreamSerializer | None = None
@@ -65,28 +82,12 @@ class KubernetesTask(ActionCommand):
 
         self.task_config = task_config
 
-        self.log = self.get_event_logger()
+        self.log = _TaskLogger(self)
 
         self.log.info(f"Kubernetes task {self.get_kubernetes_id()} created with config {self.get_config()}")
 
     def get_event_logger(self) -> Logger:
-        """
-        Get or create a logger for a the action run associated with this task.
-
-        Used to make it easier to disambiguate what the log messages emitted
-        for event handling and such belong to.
-        """
-        event_log = logging.getLogger(f"{__name__}.{self.id}")
-        # Every time a task gets created, this function runs and will add
-        # more stderr handlers to the logger, which results in duplicate log
-        # output. We only want to add the stderr handler if the logger does not
-        # have a handler yet.
-        if not len(event_log.handlers):
-            handler = logging.StreamHandler(self.stderr)
-            handler.setFormatter(logging.Formatter(KUBERNETES_TASK_LOG_FORMAT))
-            event_log.addHandler(handler)
-
-        return event_log
+        return self.log
 
     def report_resources(self, decrement: bool = False) -> None:
         """

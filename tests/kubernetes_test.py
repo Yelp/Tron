@@ -1,3 +1,4 @@
+import logging
 from typing import Any
 from unittest import mock
 
@@ -16,22 +17,19 @@ from tron.kubernetes import DEFAULT_DISK_LIMIT
 from tron.kubernetes import KubernetesCluster
 from tron.kubernetes import KubernetesClusterRepository
 from tron.kubernetes import KubernetesTask
+from tron.serialize.filehandler import OutputPath
+from tron.serialize.filehandler import OutputStreamSerializer
 from tron.utils import exitcode
 
 
 @pytest.fixture
 def mock_kubernetes_task():
-    with mock.patch(
-        "tron.kubernetes.logging.getLogger",
-        return_value=mock.Mock(handlers=[mock.Mock()]),
-        autospec=None,
-    ):
-        yield KubernetesTask(
-            action_run_id="mock_service.mock_job.1.mock_action",
-            task_config=KubernetesTaskConfig(
-                name="mock--service-mock-job-mock--action", uuid="123456", image="some_image", command="echo test"
-            ),
-        )
+    return KubernetesTask(
+        action_run_id="mock_service.mock_job.1.mock_action",
+        task_config=KubernetesTaskConfig(
+            name="mock--service-mock-job-mock--action", uuid="123456", image="some_image", command="echo test"
+        ),
+    )
 
 
 @pytest.fixture
@@ -80,16 +78,36 @@ def mock_event_factory(
     )
 
 
-def test_get_event_logger_add_unique_handlers(mock_kubernetes_task):
-    """
-    Ensures that only a single handler (for stderr) is added to the
-    Kubernetes Taskevent logger, to prevent duplicate log output.
-    """
-    # Call 2 times to make sure 2nd call doesn't add another handler
-    logger = mock_kubernetes_task.get_event_logger()
-    logger = mock_kubernetes_task.get_event_logger()
+def test_event_logger_is_task_local(mock_kubernetes_task):
+    task = mock_kubernetes_task
+    assert task.get_event_logger() is task.log
+    assert task.log.name == f"tron.kubernetes.{task.id}"
+    assert task.log.name not in logging.Logger.manager.loggerDict
+    assert len(task.log.handlers) == 1
 
-    assert len(logger.handlers) == 1
+
+def test_event_logger_follows_level_changes(mock_kubernetes_task, caplog):
+    logger = mock_kubernetes_task.log
+    caplog.set_level(logging.WARNING, logger="tron.kubernetes")
+    assert not logger.isEnabledFor(logging.INFO)
+    caplog.set_level(logging.INFO, logger="tron.kubernetes")
+    assert logger.isEnabledFor(logging.INFO)
+
+
+def test_retry_logs_once_to_current_stderr(mock_kubernetes_task, tmp_path, caplog):
+    caplog.set_level(logging.INFO, logger="tron.kubernetes")
+    serializer = OutputStreamSerializer(OutputPath(str(tmp_path)))
+    for attempt in range(2):
+        task = KubernetesTask("service.job.42.action", mock_kubernetes_task.task_config, serializer)
+        task.started()
+        task.log.info("attempt %s", attempt)
+        task.exited(0)
+        task.done()
+
+    output = (tmp_path / ".stderr").read_text()
+    for attempt in range(2):
+        assert output.count(f"tron.kubernetes.service.job.42.action INFO attempt {attempt}") == 1
+        assert caplog.messages.count(f"attempt {attempt}") == 1
 
 
 def test_handle_event_log_event_info_exception(mock_kubernetes_task):
