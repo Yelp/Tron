@@ -1,4 +1,6 @@
+import gc
 import logging
+import weakref
 from typing import Any
 from unittest import mock
 
@@ -23,12 +25,17 @@ from tron.utils import exitcode
 
 @pytest.fixture
 def mock_kubernetes_task():
-    return KubernetesTask(
-        action_run_id="mock_service.mock_job.1.mock_action",
-        task_config=KubernetesTaskConfig(
-            name="mock--service-mock-job-mock--action", uuid="123456", image="some_image", command="echo test"
-        ),
-    )
+    with mock.patch(
+        "tron.kubernetes.logging.getLogger",
+        return_value=mock.Mock(handlers=[mock.Mock()]),
+        autospec=None,
+    ):
+        yield KubernetesTask(
+            action_run_id="mock_service.mock_job.1.mock_action",
+            task_config=KubernetesTaskConfig(
+                name="mock--service-mock-job-mock--action", uuid="123456", image="some_image", command="echo test"
+            ),
+        )
 
 
 @pytest.fixture
@@ -77,26 +84,43 @@ def mock_event_factory(
     )
 
 
-def test_event_logger_is_not_registered(mock_kubernetes_task):
+def test_get_event_logger_add_unique_handlers(mock_kubernetes_task):
+    """
+    Ensures that only a single handler (for stderr) is added to the
+    Kubernetes Taskevent logger, to prevent duplicate log output.
+    """
+    # Call 2 times to make sure 2nd call doesn't add another handler
     logger = mock_kubernetes_task.get_event_logger()
-    assert logger.name not in logging.Logger.manager.loggerDict
+    logger = mock_kubernetes_task.get_event_logger()
+
+    assert len(logger.handlers) == 1
 
 
-@mock.patch("tron.kubernetes.log", autospec=True)
-def test_retry_logs_once_to_its_own_stderr(mock_log, mock_kubernetes_task):
-    handler = mock.create_autospec(logging.Handler, instance=True, level=logging.INFO)
-    mock_log.handlers = [handler]
-    mock_log.propagate = False
-    mock_log.isEnabledFor.return_value = False
+def test_task_logger_runs_per_attempt(caplog):
+    caplog.set_level(logging.INFO, logger="tron.kubernetes")
+    config = KubernetesTaskConfig(name="mock-service-mock-job-mock-action", uuid="12345", image="i", command="c")
+    first_task = KubernetesTask("svc.job.1.action", config, serializer=StringBufferStore())
+    retry_task = KubernetesTask("svc.job.1.action", config, serializer=StringBufferStore())
 
-    task = mock_kubernetes_task
-    retry = KubernetesTask(task.id, task.task_config, serializer=StringBufferStore())
+    retry_task.log.info("retry initiated")
 
-    mock_log.isEnabledFor.return_value = True
-    retry.log.info("retry started")
+    # Check that each attempt is writing to its own stderr
+    assert "tron.kubernetes.svc.job.1.action INFO retry initiated" in retry_task.stderr.getvalue()
+    assert "retry initiated" not in first_task.stderr.getvalue()
 
-    assert retry.stderr.getvalue().count(f"tron.kubernetes.{task.id} INFO retry started") == 1
-    handler.handle.assert_called_once()
+    # Verify records are still being propagated to logger handlers
+    assert "retry initiated" in caplog.messages
+
+    # Confirm we are respecting changes on module logger after task was created
+    caplog.set_level(logging.WARNING, logger="tron.kubernetes")
+    retry_task.log.info("suppresed")
+    assert "suppresed" not in retry_task.stderr.getvalue()
+
+    # Ensure no handlers are being leaked
+    ref = weakref.ref(retry_task.log)
+    del retry_task
+    gc.collect()
+    assert ref() is None
 
 
 def test_handle_event_log_event_info_exception(mock_kubernetes_task):
