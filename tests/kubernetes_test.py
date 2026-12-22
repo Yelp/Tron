@@ -82,16 +82,21 @@ def test_event_logger_is_not_registered(mock_kubernetes_task):
     assert logger.name not in logging.Logger.manager.loggerDict
 
 
-def test_retry_logs_once_to_its_own_stderr(mock_kubernetes_task, caplog):
+@mock.patch("tron.kubernetes.log", autospec=True)
+def test_retry_logs_once_to_its_own_stderr(mock_log, mock_kubernetes_task):
+    handler = mock.create_autospec(logging.Handler, instance=True, level=logging.INFO)
+    mock_log.handlers = [handler]
+    mock_log.propagate = False
+    mock_log.isEnabledFor.return_value = False
+
     task = mock_kubernetes_task
-    caplog.set_level(logging.WARNING, logger="tron.kubernetes")
     retry = KubernetesTask(task.id, task.task_config, serializer=StringBufferStore())
 
-    caplog.set_level(logging.INFO, logger="tron.kubernetes")
+    mock_log.isEnabledFor.return_value = True
     retry.log.info("retry started")
 
-    assert retry.stderr.getvalue().count("retry started") == 1
-    assert caplog.record_tuples == [(f"tron.kubernetes.{task.id}", logging.INFO, "retry started")]
+    assert retry.stderr.getvalue().count(f"tron.kubernetes.{task.id} INFO retry started") == 1
+    handler.handle.assert_called_once()
 
 
 def test_handle_event_log_event_info_exception(mock_kubernetes_task):
