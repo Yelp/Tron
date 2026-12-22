@@ -1,3 +1,11 @@
+tron (3.14.1) jammy; urgency=medium
+
+  * 3.14.1 tagged with 'make release'
+    Commit: Merge pull request #1142 from Yelp/fix/task-local-kubernetes-
+    logging  Fix a memory leak on local kubernetes logging
+
+ -- Charles Peacock Arguelles <cpeacock@yelp.com>  Tue, 22 Dec 2026 12:59:46 -0800
+
 tron (3.14.0) jammy; urgency=medium
 
   * 3.14.0 tagged with 'make release'
