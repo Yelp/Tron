@@ -1,3 +1,6 @@
+import gc
+import logging
+import weakref
 from typing import Any
 from unittest import mock
 
@@ -5,6 +8,7 @@ import pytest
 from task_processing.interfaces.event import Event
 from task_processing.plugins.kubernetes.task_config import KubernetesTaskConfig
 
+from tron.actioncommand import StringBufferStore
 from tron.config.schema import ConfigFieldSelectorSource
 from tron.config.schema import ConfigKubernetes
 from tron.config.schema import ConfigProjectedSAVolume
@@ -90,6 +94,33 @@ def test_get_event_logger_add_unique_handlers(mock_kubernetes_task):
     logger = mock_kubernetes_task.get_event_logger()
 
     assert len(logger.handlers) == 1
+
+
+def test_task_logger_runs_per_attempt(caplog):
+    caplog.set_level(logging.INFO, logger="tron.kubernetes")
+    config = KubernetesTaskConfig(name="mock-service-mock-job-mock-action", uuid="12345", image="i", command="c")
+    first_task = KubernetesTask("svc.job.1.action", config, serializer=StringBufferStore())
+    retry_task = KubernetesTask("svc.job.1.action", config, serializer=StringBufferStore())
+
+    retry_task.log.info("retry initiated")
+
+    # Check that each attempt is writing to its own stderr
+    assert "tron.kubernetes.svc.job.1.action INFO retry initiated" in retry_task.stderr.getvalue()
+    assert "retry initiated" not in first_task.stderr.getvalue()
+
+    # Verify records are still being propagated to logger handlers
+    assert "retry initiated" in caplog.messages
+
+    # Confirm we are respecting changes on module logger after task was created
+    caplog.set_level(logging.WARNING, logger="tron.kubernetes")
+    retry_task.log.info("suppresed")
+    assert "suppresed" not in retry_task.stderr.getvalue()
+
+    # Ensure no handlers are being leaked
+    ref = weakref.ref(retry_task.log)
+    del retry_task
+    gc.collect()
+    assert ref() is None
 
 
 def test_handle_event_log_event_info_exception(mock_kubernetes_task):
