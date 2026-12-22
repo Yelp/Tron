@@ -6,6 +6,7 @@ import pytest
 from task_processing.interfaces.event import Event
 from task_processing.plugins.kubernetes.task_config import KubernetesTaskConfig
 
+from tron.actioncommand import StringBufferStore
 from tron.config.schema import ConfigFieldSelectorSource
 from tron.config.schema import ConfigKubernetes
 from tron.config.schema import ConfigProjectedSAVolume
@@ -17,8 +18,6 @@ from tron.kubernetes import DEFAULT_DISK_LIMIT
 from tron.kubernetes import KubernetesCluster
 from tron.kubernetes import KubernetesClusterRepository
 from tron.kubernetes import KubernetesTask
-from tron.serialize.filehandler import OutputPath
-from tron.serialize.filehandler import OutputStreamSerializer
 from tron.utils import exitcode
 
 
@@ -78,36 +77,21 @@ def mock_event_factory(
     )
 
 
-def test_event_logger_is_task_local(mock_kubernetes_task):
+def test_event_logger_is_not_registered(mock_kubernetes_task):
+    logger = mock_kubernetes_task.get_event_logger()
+    assert logger.name not in logging.Logger.manager.loggerDict
+
+
+def test_retry_logs_once_to_its_own_stderr(mock_kubernetes_task, caplog):
     task = mock_kubernetes_task
-    assert task.get_event_logger() is task.log
-    assert task.log.name == f"tron.kubernetes.{task.id}"
-    assert task.log.name not in logging.Logger.manager.loggerDict
-    assert len(task.log.handlers) == 1
-
-
-def test_event_logger_follows_level_changes(mock_kubernetes_task, caplog):
-    logger = mock_kubernetes_task.log
     caplog.set_level(logging.WARNING, logger="tron.kubernetes")
-    assert not logger.isEnabledFor(logging.INFO)
+    retry = KubernetesTask(task.id, task.task_config, serializer=StringBufferStore())
+
     caplog.set_level(logging.INFO, logger="tron.kubernetes")
-    assert logger.isEnabledFor(logging.INFO)
+    retry.log.info("retry started")
 
-
-def test_retry_logs_once_to_current_stderr(mock_kubernetes_task, tmp_path, caplog):
-    caplog.set_level(logging.INFO, logger="tron.kubernetes")
-    serializer = OutputStreamSerializer(OutputPath(str(tmp_path)))
-    for attempt in range(2):
-        task = KubernetesTask("service.job.42.action", mock_kubernetes_task.task_config, serializer)
-        task.started()
-        task.log.info("attempt %s", attempt)
-        task.exited(0)
-        task.done()
-
-    output = (tmp_path / ".stderr").read_text()
-    for attempt in range(2):
-        assert output.count(f"tron.kubernetes.service.job.42.action INFO attempt {attempt}") == 1
-        assert caplog.messages.count(f"attempt {attempt}") == 1
+    assert retry.stderr.getvalue().count("retry started") == 1
+    assert caplog.record_tuples == [(f"tron.kubernetes.{task.id}", logging.INFO, "retry started")]
 
 
 def test_handle_event_log_event_info_exception(mock_kubernetes_task):

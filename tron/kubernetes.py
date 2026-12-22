@@ -58,11 +58,9 @@ def combine_volumes(
 
 
 class _TaskLogger(Logger):
-    """Keep the action-run name and stderr handler local to this task attempt."""
+    """Use a fresh stderr handler per attempt without registering every run ID."""
 
-    def __init__(self, task: "KubernetesTask") -> None:
-        # getLogger() would retain each run ID and its stderr stream for the
-        # life of the process, and reuse that stream on subsequent attempts.
+    def __init__(self, task: ActionCommand) -> None:
         super().__init__(f"{__name__}.{task.id}")
         self.parent = log
         handler = logging.StreamHandler(task.stderr)
@@ -70,8 +68,8 @@ class _TaskLogger(Logger):
         self.addHandler(handler)
 
     def isEnabledFor(self, level: int) -> bool:
-        # Logging only invalidates cached level checks on registered loggers.
-        return not self.disabled and self.manager.disable < level and level >= self.getEffectiveLevel()
+        # Only registered loggers have their level cache invalidated on changes.
+        return log.isEnabledFor(level)
 
 
 class KubernetesTask(ActionCommand):
@@ -81,7 +79,6 @@ class KubernetesTask(ActionCommand):
         super().__init__(id=action_run_id, command=task_config.command, serializer=serializer)
 
         self.task_config = task_config
-
         self.log = _TaskLogger(self)
 
         self.log.info(f"Kubernetes task {self.get_kubernetes_id()} created with config {self.get_config()}")
