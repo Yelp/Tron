@@ -58,7 +58,10 @@ def combine_volumes(
 
 
 class _TaskLogger(Logger):
-    """Use a fresh stderr handler per attempt without registering every run ID."""
+    """Use a fresh stderr handler per attempt without registering every run ID.
+    
+    We deliberately don't use the standard getLogger() interface to avoid memory leaks - most Python loggers are long-lived, but these should only exist for the duration of a single task and thus we want to avoid the standard logger framework holding global references to us and preventing GC :D.
+    """
 
     def __init__(self, task: ActionCommand) -> None:
         super().__init__(f"{__name__}.{task.id}")
