@@ -1,3 +1,11 @@
+tron (3.14.3) jammy; urgency=medium
+
+  * 3.14.3 tagged with 'make release'
+    Commit: Merge pull request #1145 from Yelp/u/kkasp/skip-gc-on-
+    startup  Pause cyclic GC on startup
+
+ -- Kevin Kaspari <kkasp@yelp.com>  Thu, 24 Dec 2026 12:03:14 -0800
+
 tron (3.14.2) jammy; urgency=medium
 
   * 3.14.2 tagged with 'make release'
