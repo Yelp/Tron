@@ -1,5 +1,8 @@
+import contextlib
+import gc
 import logging
 import time
+from collections.abc import Iterator
 
 from tron import actioncommand
 from tron import command_context
@@ -17,6 +20,25 @@ from tron.mesos import MesosClusterRepository
 from tron.serialize.runstate import statemanager
 
 log = logging.getLogger(__name__)
+
+
+@contextlib.contextmanager
+def cyclic_gc_paused() -> Iterator[None]:
+    """Pause Python's cyclic garbage collector for the duration of the block.
+
+    Restoring state allocates tens of millions of long-lived objects in one go. The cyclic GC triggers on
+    allocation counts, so it repeatedly walks the continuously growing heap looking for cycles and finds
+    basically nothing to free. Reference counting still frees everything that isn't part of a cycle while
+    this is active, and any cycles created in the meantime are picked up by the first collection after we
+    re-enable.
+    """
+    was_enabled = gc.isenabled()
+    gc.disable()
+    try:
+        yield
+    finally:
+        if was_enabled:
+            gc.enable()
 
 
 def apply_master_configuration(mapping, master_config):
@@ -89,6 +111,10 @@ class MasterControlProgram:
         """When the MCP is initialized the config is applied before the state.
         In this case jobs shouldn't be scheduled until the state is applied.
         """
+        with cyclic_gc_paused():
+            self._initial_setup()
+
+    def _initial_setup(self):
         overall_startup_start_time = time.time()
 
         # The job schedule factories will be created in the function below
