@@ -34,7 +34,7 @@ class window.JobCollection extends Backbone.Collection
 
     model: Job
 
-    url: "/jobs?include_job_runs=1"
+    url: "/jobs?include_job_runs=1&include_action_graph=0"
 
     parse: (resp, options) =>
         resp['jobs']
