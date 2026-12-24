@@ -1,3 +1,11 @@
+tron (3.14.2) jammy; urgency=medium
+
+  * 3.14.2 tagged with 'make release'
+    Commit: Merge pull request #1143 from Yelp/u/kkasp/tronweb-no-
+    actiongraph  Skip fetching unused action graphs
+
+ -- Kevin Kaspari <kkasp@yelp.com>  Thu, 24 Dec 2026 10:52:56 -0800
+
 tron (3.14.1) jammy; urgency=medium
 
   * 3.14.1 tagged with 'make release'
