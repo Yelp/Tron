@@ -1,3 +1,4 @@
+import gc
 import shutil
 import tempfile
 import time
@@ -34,6 +35,35 @@ class TestMasterControlProgram:
         yield
         shutil.rmtree(self.config_path)
         shutil.rmtree(self.working_dir)
+
+    def test_initial_setup_pauses_gc(self):
+        gc_enabled_during_setup = []
+        with mock.patch.object(
+            self.mcp,
+            "_initial_setup",
+            side_effect=lambda: gc_enabled_during_setup.append(gc.isenabled()),
+        ):
+            assert gc.isenabled()
+            self.mcp.initial_setup()
+
+        assert gc_enabled_during_setup == [False]
+        assert gc.isenabled()
+
+    def test_initial_setup_reenables_gc_on_failure(self):
+        with mock.patch.object(self.mcp, "_initial_setup", side_effect=ValueError("restore failed")):
+            with pytest.raises(ValueError):
+                self.mcp.initial_setup()
+
+        assert gc.isenabled()
+
+    def test_cyclic_gc_paused_leaves_gc_disabled_if_it_already_was(self):
+        gc.disable()
+        try:
+            with mcp.cyclic_gc_paused():
+                assert not gc.isenabled()
+            assert not gc.isenabled()
+        finally:
+            gc.enable()
 
     def test_reconfigure_default(self):
         autospec_method(self.mcp._load_config)
