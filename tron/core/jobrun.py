@@ -459,25 +459,27 @@ class JobRun(Observable, Observer, Persistable):
     @property
     def state(self):
         """The overall state of this job run. Based on the state of its actions."""
-        if not self.action_runs:
+        runs = self.action_runs
+        if not runs:
             log.info(f"{self} has no action runs to determine state")
             return ActionRun.UNKNOWN
 
-        if self.action_runs.is_complete:
+        states = {run.state for run in runs.action_runs_with_cleanup}
+        if states <= {ActionRun.SUCCEEDED, ActionRun.SKIPPED}:
             return ActionRun.SUCCEEDED
-        if self.action_runs.is_cancelled:
+        if ActionRun.CANCELLED in states:
             return ActionRun.CANCELLED
-        if self.action_runs.is_running:
+        if ActionRun.RUNNING in states:
             return ActionRun.RUNNING
-        if self.action_runs.is_starting:
+        if ActionRun.STARTING in states:
             return ActionRun.STARTING
-        if self.action_runs.is_failed:
+        if ActionRun.FAILED in states and runs.is_failed:
             return ActionRun.FAILED
-        if self.action_runs.is_waiting and self.action_runs.is_blocked_on_trigger:
+        if ActionRun.WAITING in states and runs.is_blocked_on_trigger:
             return ActionRun.WAITING
-        if self.action_runs.is_scheduled:
+        if ActionRun.SCHEDULED in states:
             return ActionRun.SCHEDULED
-        if self.action_runs.is_queued:
+        if states == {ActionRun.QUEUED}:
             return ActionRun.QUEUED
 
         return ActionRun.UNKNOWN
