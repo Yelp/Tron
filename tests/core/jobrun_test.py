@@ -1049,6 +1049,39 @@ class TestJobRunStateTransitions:
         job_run.action_runs.action_graph.required_actions["after_foo"] = {}
         assert job_run.state == actionrun.ActionRun.UNKNOWN
 
+    def test_failure_while_waiting_for_trigger(self, job_run, mock_event_bus):
+        mock_event_bus.has_event.return_value = False
+        job_run.start()
+        foo = job_run.get_action_run("foo")
+        foo.action_command.started()
+        foo.action_command.exited(1)
+
+        # after_foo is blocked by the failure, but bar can still run once its trigger arrives.
+        assert job_run.state == actionrun.ActionRun.WAITING
+
+    @pytest.mark.parametrize(
+        "cleanup_state, expected_state",
+        [
+            (actionrun.ActionRun.RUNNING, actionrun.ActionRun.RUNNING),
+            (actionrun.ActionRun.SKIPPED, actionrun.ActionRun.SUCCEEDED),
+            (actionrun.ActionRun.FAILED, actionrun.ActionRun.UNKNOWN),
+            (actionrun.ActionRun.QUEUED, actionrun.ActionRun.UNKNOWN),
+        ],
+    )
+    def test_state_after_regular_actions_succeed(self, job_run, cleanup_state, expected_state):
+        for run in job_run.action_runs:
+            run.machine.set_state(actionrun.ActionRun.SUCCEEDED)
+        job_run.action_runs.run_map[action.CLEANUP_ACTION_NAME] = actionrun.ActionRun(
+            job_run_id=job_run.id,
+            name=action.CLEANUP_ACTION_NAME,
+            node=job_run.node,
+            command_config=action.ActionCommandConfig("cleanup"),
+            cleanup=True,
+            run_state=cleanup_state,
+        )
+
+        assert job_run.state == expected_state
+
     def test_with_trigger(self, job_run, mock_event_bus):
         foo = job_run.get_action_run("foo")
         after_foo = job_run.get_action_run("after_foo")
