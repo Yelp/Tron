@@ -144,6 +144,25 @@ class TestJobRun:
         assert_equal(self.job_run.action_runs, run_collection)
         assert self.job_run.action_runs_proxy
 
+    def test_proxy_shares_names_but_not_destinations_or_additions(self):
+        other = jobrun.JobRun(
+            "jobname",
+            8,
+            self.run_time,
+            self.job_run.node,
+            action_runs=MagicMock(action_runs_with_cleanup=[]),
+        )
+        proxy = self.job_run.action_runs_proxy
+        assert proxy._attributes is other.action_runs_proxy._attributes
+        assert isinstance(proxy._attributes, frozenset)
+        assert self.job_run.start_time is self.job_run.action_runs.start_time
+        assert other.start_time is other.action_runs.start_time
+
+        proxy.add("custom")
+        assert self.job_run.custom is self.job_run.action_runs.custom
+        with pytest.raises(AttributeError):
+            other.custom
+
     def test_set_action_runs_none(self):
         self.job_run._action_runs = None
         run_collection = mock.create_autospec(actionrun.ActionRunCollection)

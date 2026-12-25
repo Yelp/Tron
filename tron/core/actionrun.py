@@ -1644,31 +1644,32 @@ def eager_all(seq):
 class ActionRunCollection:
     """A collection of ActionRuns used by a JobRun."""
 
+    _PROXY_DEFINITIONS = proxy.collection_definitions(
+        proxy.attr_proxy("is_running", any),
+        proxy.attr_proxy("is_starting", any),
+        proxy.attr_proxy("is_scheduled", any),
+        proxy.attr_proxy("is_cancelled", any),
+        proxy.attr_proxy("is_active", any),
+        proxy.attr_proxy("is_waiting", any),
+        proxy.attr_proxy("is_queued", all),
+        proxy.attr_proxy("is_complete", all),
+        proxy.func_proxy("queue", eager_all),
+        proxy.func_proxy("cancel", eager_all),
+        proxy.func_proxy("success", eager_all),
+        proxy.func_proxy("fail", eager_all),
+        proxy.func_proxy("ready", eager_all),
+        proxy.func_proxy("cleanup", eager_all),
+        proxy.func_proxy("stop", eager_all),
+        proxy.attr_proxy("start_time", min_filter),
+        proxy.attr_proxy("state_data", eager_all),
+    )
+
     def __init__(self, action_graph: ActionGraph, run_map: dict[str, ActionRun]):
         self.action_graph = action_graph
         self.run_map: dict[str, ActionRun] = run_map
-        # Setup proxies
         self.proxy_action_runs_with_cleanup = proxy.CollectionProxy(
             self.get_action_runs_with_cleanup,
-            [
-                proxy.attr_proxy("is_running", any),
-                proxy.attr_proxy("is_starting", any),
-                proxy.attr_proxy("is_scheduled", any),
-                proxy.attr_proxy("is_cancelled", any),
-                proxy.attr_proxy("is_active", any),
-                proxy.attr_proxy("is_waiting", any),
-                proxy.attr_proxy("is_queued", all),
-                proxy.attr_proxy("is_complete", all),
-                proxy.func_proxy("queue", eager_all),
-                proxy.func_proxy("cancel", eager_all),
-                proxy.func_proxy("success", eager_all),
-                proxy.func_proxy("fail", eager_all),
-                proxy.func_proxy("ready", eager_all),
-                proxy.func_proxy("cleanup", eager_all),
-                proxy.func_proxy("stop", eager_all),
-                proxy.attr_proxy("start_time", min_filter),
-                proxy.attr_proxy("state_data", eager_all),
-            ],
+            self._PROXY_DEFINITIONS,
         )
 
     def action_runs_for_actions(self, actions):

@@ -1358,6 +1358,32 @@ class TestActionRunCollection:
         assert self.collection.run_map == self.run_map
         assert self.collection.proxy_action_runs_with_cleanup
 
+    def test_proxy_shares_definitions_but_not_actions_or_overrides(self):
+        other = ActionRunCollection(self.action_graph, {"other": mock.Mock(is_scheduled=False)})
+        proxy = self.collection.proxy_action_runs_with_cleanup
+        assert proxy._defs is other.proxy_action_runs_with_cleanup._defs
+        with pytest.raises(TypeError):
+            proxy._defs["is_scheduled"] = (list, False)
+
+        assert self.collection.is_scheduled
+        assert not other.is_scheduled
+        proxy.add("is_scheduled", list, False)
+        assert self.collection.is_scheduled == [True, True, True]
+        assert other.is_scheduled is False
+
+    @pytest.mark.parametrize("operation", ["cancel", "cleanup"])
+    def test_proxy_calls_only_its_own_actions_in_order_even_after_false_result(self, operation):
+        other = ActionRunCollection(self.action_graph, {"other": mock.Mock()})
+        calls = []
+        for run in self.action_runs:
+            setattr(run, operation, lambda run=run: calls.append(run.action_name))
+
+        assert not getattr(self.collection, operation)()
+        getattr(other["other"], operation).assert_not_called()
+        assert getattr(other, operation)()
+        getattr(other["other"], operation).assert_called_once_with()
+        assert calls == ["action_name", "second_name", "cleanup"]
+
     def test_action_runs_for_actions(self):
         m = MagicMock()
         m.name = "action_name"

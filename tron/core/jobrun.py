@@ -49,6 +49,8 @@ class JobRun(Observable, Observer, Persistable):
     NOTIFY_STATE_CHANGED = "notify_state_changed"
     NOTIFY_REMOVED = "notify_removed"
 
+    _ACTION_RUN_ATTRIBUTES = frozenset({"queue", "cancel", "success", "fail", "start_time", "end_time"})
+
     context_class = command_context.JobRunContext
 
     # TODO: use config object
@@ -256,17 +258,7 @@ class JobRun(Observable, Observer, Persistable):
             self.watch(action_run)
             action_run.setup_subscriptions()
 
-        self.action_runs_proxy = proxy.AttributeProxy(
-            run_collection,
-            [
-                "queue",
-                "cancel",
-                "success",
-                "fail",
-                "start_time",
-                "end_time",
-            ],
-        )
+        self.action_runs_proxy = proxy.AttributeProxy(run_collection, self._ACTION_RUN_ATTRIBUTES)
 
     def _del_action_runs(self):
         self._action_runs = None

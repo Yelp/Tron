@@ -48,8 +48,10 @@ class TestCollectionProxy(TestCase):
         self.dummy = DummyObject(self.proxy)
 
     def test_add(self):
-        self.proxy.add("foo", any, True)
-        assert_equal(self.proxy._defs["foo"], (any, True))
+        self.proxy.add("foo", list, True)
+        assert_equal(self.dummy.foo(), [1, 2, 0])
+        self.proxy.add("v", sum, False)
+        assert_equal(self.dummy.v, 3)
 
     def test_perform(self):
         assert self.dummy.foo()
