@@ -80,13 +80,15 @@ class MasterControlProgram:
             raise e
 
     def _load_config(self, reconfigure=False, namespace_to_reconfigure=None):
-        """Read config data and apply it."""
+        """Load, apply and return the validated configuration."""
         with self.state_watcher.disabled():
+            config_container = self.config.load()
             self.apply_config(
-                self.config.load(),
+                config_container,
                 reconfigure=reconfigure,
                 namespace_to_reconfigure=namespace_to_reconfigure,
             )
+        return config_container
 
     def _update_metrics(self) -> None:
         """Update Prometheus metrics related to jobs and actions"""
@@ -118,7 +120,7 @@ class MasterControlProgram:
         overall_startup_start_time = time.time()
 
         # The job schedule factories will be created in the function below
-        self._load_config()
+        action_runner_config = self._load_config().get_master().action_runner
 
         # Jobs will also get scheduled (internally) once the state for action runs are restored in restore_state
         with prom_metrics.timer(
@@ -127,11 +129,7 @@ class MasterControlProgram:
             histogram_metric=prom_metrics.tron_restore_duration_seconds_histogram,
             gauge_metric=prom_metrics.tron_last_restore_duration_seconds_gauge,
         ):
-            self.restore_state(
-                actioncommand.create_action_runner_factory_from_config(
-                    self.config.load().get_master().action_runner,
-                ),
-            )
+            self.restore_state(actioncommand.create_action_runner_factory_from_config(action_runner_config))
 
         # Any job with existing state would have been scheduled already. Jobs
         # without any state will be scheduled here.

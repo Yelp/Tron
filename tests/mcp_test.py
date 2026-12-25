@@ -12,8 +12,10 @@ from testifycompat import setup
 from testifycompat import teardown
 from testifycompat import TestCase
 from tests.testingutils import autospec_method
+from tron import actioncommand
 from tron import mcp
 from tron.config import config_parse
+from tron.config import ConfigError
 from tron.config import manager
 from tron.core.job_collection import JobCollection
 from tron.serialize.runstate import statemanager
@@ -35,6 +37,41 @@ class TestMasterControlProgram:
         yield
         shutil.rmtree(self.config_path)
         shutil.rmtree(self.working_dir)
+
+    def test_initial_setup_loads_once_and_reconfigure_loads_fresh_config(self):
+        autospec_method(self.mcp.apply_config)
+        autospec_method(self.mcp.restore_state)
+        autospec_method(self.mcp.config.load, side_effect=self.mcp.config.load)
+        self.mcp.config.name_mapping = {
+            "MASTER": {"action_runner": {"runner_type": "subprocess", "remote_exec_path": "/custom/bin"}},
+        }
+        self.mcp.initial_setup()
+
+        self.mcp.config.load.assert_called_once_with()
+        self.mcp.apply_config.assert_called_once()
+        self.mcp.restore_state.assert_called_once_with(
+            actioncommand.SubprocessActionRunnerFactory(status_path="/tmp", exec_path="/custom/bin"),
+        )
+
+        self.mcp.config.name_mapping["MASTER"]["action_runner"] = {"runner_type": "none"}
+        self.mcp.reconfigure()
+
+        assert self.mcp.config.load.call_count == 2
+        assert self.mcp.apply_config.call_args.args[0].get_master().action_runner.runner_type == "none"
+        self.mcp.restore_state.assert_called_once()
+
+    def test_initial_setup_propagates_invalid_config_before_restore(self):
+        autospec_method(self.mcp.apply_config)
+        autospec_method(self.mcp.restore_state)
+        self.mcp.config.name_mapping = {}
+
+        with pytest.raises(ConfigError, match="requires a MASTER namespace"):
+            self.mcp.initial_setup()
+
+        self.mcp.apply_config.assert_not_called()
+        self.mcp.restore_state.assert_not_called()
+        self.mcp.state_watcher.disabled.return_value.__exit__.assert_called_once()
+        assert gc.isenabled()
 
     def test_initial_setup_pauses_gc(self):
         gc_enabled_during_setup = []
