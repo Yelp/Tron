@@ -201,7 +201,7 @@ class ConfigManager:
 
         # the config for any name should always be in our name mapping
         # ...but just in case, let's fallback to reading from disk.
-        log.warning("%s not found in name mapping - falling back to hashing contents on disk!")
+        log.warning("%s not found in name mapping - falling back to hashing contents on disk!", name)
         return hash_digest(self.read_raw_config(name))
 
     def __contains__(self, name):
